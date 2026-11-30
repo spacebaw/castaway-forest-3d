@@ -290,6 +290,10 @@ export class TacticalHud {
           }
         } else if (s.kind === 'shelter') {
           this.interactPrompt.textContent = '[E] Save Checkpoint & Drink Caught Rainwater';
+        } else if (s.kind === 'torch_post') {
+          this.interactPrompt.textContent = s.lit
+            ? 'Perimeter Torch (Repelling Stalkers)'
+            : '[E] Relight Standing Perimeter Torch';
         } else {
           this.interactPrompt.textContent = `[E] Inspect / Repair ${BLUEPRINT_LABELS[s.kind]}`;
         }

@@ -9,6 +9,7 @@ export class WaterAndSkySystem {
   public readonly waterMesh: THREE.Mesh;
   private readonly waterMaterial: THREE.ShaderMaterial;
   private readonly skyMaterial: THREE.ShaderMaterial;
+  private readonly skyDome: THREE.Mesh;
   private readonly stars: THREE.Points;
   private readonly moonMesh: THREE.Mesh;
 
@@ -20,6 +21,7 @@ export class WaterAndSkySystem {
       uniforms: {
         uTopColor: { value: new THREE.Color(0x274766) },
         uHorizonColor: { value: new THREE.Color(0x7c93a3) },
+        uFogColor: { value: new THREE.Color(0x6d818e) },
         uSunDir: { value: new THREE.Vector3(0.4, 0.35, -0.6).normalize() },
         uSunColor: { value: new THREE.Color(0xffe6c2) },
         uSunStrength: { value: 1.0 },
@@ -35,6 +37,7 @@ export class WaterAndSkySystem {
       fragmentShader: /* glsl */ `
         uniform vec3 uTopColor;
         uniform vec3 uHorizonColor;
+        uniform vec3 uFogColor;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform float uSunStrength;
@@ -42,20 +45,27 @@ export class WaterAndSkySystem {
 
         void main() {
           vec3 dir = normalize(vWorldDir);
-          float h = clamp(dir.y * 0.85 + 0.12, 0.0, 1.0);
+          float h = clamp(dir.y * 0.85 + 0.12, 0.0001, 1.0);
           vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.65));
 
-          float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+          float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0001);
           sky += uSunColor * pow(sunAmt, 12.0) * 0.32 * uSunStrength;
           sky += uSunColor * pow(sunAmt, 240.0) * 1.45 * uSunStrength;
 
           gl_FragColor = vec4(sky, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+
+          // Match Three.js FogExp2 output sRGB color right along the horizon band
+          float horizonFog = 1.0 - smoothstep(-0.02, 0.14, dir.y);
+          vec3 fogOut = linearToOutputTexel(vec4(uFogColor, 1.0)).rgb;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, fogOut, horizonFog * 0.85);
         }
       `,
     });
 
-    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 20), this.skyMaterial);
-    this.group.add(skyDome);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 20), this.skyMaterial);
+    this.group.add(this.skyDome);
 
     // 2. Night Starfield + Pale Moon
     const starCount = 950;
@@ -172,12 +182,14 @@ export class WaterAndSkySystem {
           vec3 waterCol = mix(shallowCol, deepCol, depthFactor);
 
           // Fresnel sky reflection
-          float fresnel = pow(1.0 - max(dot(viewVec, n), 0.0), 4.0);
+          float ndv = clamp(dot(viewVec, n), 0.0, 1.0);
+          float fresnel = pow(max(1.0 - ndv, 0.0001), 4.0);
           waterCol = mix(waterCol, uSkyColor * 0.65, clamp(fresnel * 0.78, 0.0, 0.8));
 
           // Specular sun/moon glints on ocean chop
-          vec3 halfV = normalize(normalize(uSunDir) + viewVec);
-          float spec = pow(max(dot(n, halfV), 0.0), 96.0);
+          vec3 sumV = normalize(uSunDir) + viewVec;
+          vec3 halfV = length(sumV) > 0.001 ? normalize(sumV) : vec3(0.0, 1.0, 0.0);
+          float spec = pow(max(dot(n, halfV), 0.0001), 96.0);
           waterCol += uLightColor * spec * 1.15;
 
           // Animated shoreline surf foam where depth is 0..1.65m
@@ -189,11 +201,15 @@ export class WaterAndSkySystem {
 
           float alpha = clamp(0.66 + depthFactor * 0.32 + foam * 0.35, 0.0, 0.97);
 
-          // Exponential distance fog matching Three.js FogExp2
-          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-          waterCol = mix(waterCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
           gl_FragColor = vec4(waterCol, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+
+          // Exponential distance fog matching Three.js FogExp2 in output sRGB space
+          float fogFactor = clamp(1.0 - exp(-uFogDensity * uFogDensity * dist * dist), 0.0, 1.0);
+          vec3 fogOut = linearToOutputTexel(vec4(uFogColor, 1.0)).rgb;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, fogOut, fogFactor);
+          gl_FragColor.a = mix(gl_FragColor.a, 1.0, fogFactor);
         }
       `,
     });
@@ -224,6 +240,16 @@ export class WaterAndSkySystem {
     scene.add(this.group);
   }
 
+  public setVisible(visible: boolean): void {
+    this.group.visible = visible;
+    this.sunLight.visible = visible;
+    this.hemiLight.visible = visible;
+  }
+
+  public getMaterials(): { sky: THREE.ShaderMaterial; water: THREE.ShaderMaterial } {
+    return { sky: this.skyMaterial, water: this.waterMaterial };
+  }
+
   public update(
     elapsed: number,
     atmos: AtmosphereSample,
@@ -231,6 +257,8 @@ export class WaterAndSkySystem {
     focusZ: number
   ): void {
     this.waterMaterial.uniforms.uTime.value = elapsed;
+    this.skyDome.position.set(focusX, 0, focusZ);
+    this.stars.position.set(focusX, 0, focusZ);
 
     const elev = atmos.sunElevation;
     const azim = atmos.sunAzimuth;
@@ -262,13 +290,14 @@ export class WaterAndSkySystem {
 
     this.skyMaterial.uniforms.uTopColor.value.setHex(atmos.skyTopHex);
     this.skyMaterial.uniforms.uHorizonColor.value.setHex(atmos.skyHorizonHex);
+    this.skyMaterial.uniforms.uFogColor.value.setHex(atmos.fogHex);
     this.skyMaterial.uniforms.uSunDir.value.copy(dir);
     this.skyMaterial.uniforms.uSunColor.value.setHex(atmos.sunColorHex);
     this.skyMaterial.uniforms.uSunStrength.value = isMoonActive ? 0.25 : 1.0;
 
     (this.stars.material as THREE.PointsMaterial).opacity = atmos.starVisibility * 0.85;
     this.moonMesh.visible = atmos.starVisibility > 0.15;
-    this.moonMesh.position.copy(dir).multiplyScalar(760);
+    this.moonMesh.position.set(focusX + dir.x * 760, dir.y * 760, focusZ + dir.z * 760);
 
     this.waterMaterial.uniforms.uSunDir.value.copy(dir);
     this.waterMaterial.uniforms.uLightColor.value.setHex(atmos.sunColorHex);

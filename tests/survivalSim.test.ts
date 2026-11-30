@@ -445,4 +445,110 @@ describe('Crafting, Fishing (Rod & Spear), Projectiles & Nocturnal Mutants', () 
     expect(player.z).toBe(105);
     expect(player.vitals.health).toBe(75);
   });
+
+  it('harvests Pine Sap Resin from conifers to craft torch_resin and crushes stalkers under falling timber', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    const pine = world.trees.find((t) => t.species !== 'palm')!;
+    expect(pine).toBeDefined();
+    player.x = pine.x;
+    player.z = pine.z + 2.0;
+    player.yaw = 0; // Chopping North (-Z)
+
+    // Place a Stalker directly in the tree's fall path (-Z)
+    const doomedStalker = spawnStalkerNearPlayer(world, player, 'stalker', 'circling')!;
+    doomedStalker.x = pine.x;
+    doomedStalker.z = pine.z - 5.5;
+    doomedStalker.y = getTerrainHeight(doomedStalker.x, doomedStalker.z);
+
+    expect(inv.resin).toBe(0);
+    for (let c = 0; c < 5; c++) {
+      const res = chopTreeInFront(world, player, 30, inv);
+      if (res.felled) break;
+    }
+    expect(inv.resin).toBe(1);
+
+    let crushed = 0;
+    for (let s = 0; s < 40; s++) {
+      const ev = stepTrees(world, 0.05, inv);
+      crushed += ev.crushedStalkerCount;
+    }
+    expect(crushed).toBe(1);
+    expect(doomedStalker.behavior).toBe('dead');
+    expect(inv.bones).toBe(1);
+
+    // Also spawns a physical resin pickup near the stump
+    const resinDrop = world.drops.find((d) => d.kind === 'resin' && !d.looted);
+    expect(resinDrop).toBeDefined();
+
+    // Now Pine-Sap Torch (torch_resin) is craftable!
+    inv.sticks = 2;
+    const craft = craftRecipe(inv, player, 'torch_resin');
+    expect(craft.ok).toBe(true);
+    expect(inv.unlockedWeapons.torch).toBe(true);
+  });
+
+  it('cord-retrieves high-arc thrown spears (>3s hang time) from deep ocean via deterministic dt', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+    inv.unlockedWeapons.spear = false;
+    player.equippedWeapon = 'hands';
+
+    // High-arc throw into unreachable deep ocean (+Z = 172, vy = 19 -> ~3.3s flight time)
+    spawnProjectile(world, 'spear', 0, 3.5, 148, 0, 0.65, 0.76, 29, 62);
+
+    let retrieved = false;
+    for (let i = 0; i < 60; i++) {
+      const ev = stepProjectiles(world, inv, 0.1, player);
+      if (ev.retrievedSpearFromWater) retrieved = true;
+    }
+    expect(retrieved).toBe(true);
+    expect(inv.unlockedWeapons.spear).toBe(true);
+    expect(player.equippedWeapon).toBe('spear');
+    expect(world.projectiles.length).toBe(0);
+  });
+
+  it('bounds Log Stakes knockback, awards Bones on Torch/Stakes kills, and repels scouts with Perimeter Torches', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    const stakes = placeBlueprint(world, 'stakes', player.x, player.z - 2.5, 0).structure!;
+    stakes.complete = true;
+
+    // Position weakened stalker so next step lands almost exactly on (stakes.x, stakes.z)
+    const st = spawnStalkerNearPlayer(world, player, 'pale_brute', 'charging')!;
+    st.hp = 40;
+    st.x = stakes.x;
+    st.z = stakes.z - 0.44; // step moves +0.435 -> nx ≈ stakes.x, nz ≈ stakes.z!
+    const startX = st.x;
+    const startZ = st.z;
+
+    const ev = stepStalkersAndDirector(world, player, 'night', 23.0, 0.1, inv);
+    expect(ev.stalkerImpaledOnStakes).toBe(true);
+    expect(Math.hypot(st.x - startX, st.z - startZ)).toBeLessThan(1.65);
+    expect(st.behavior).toBe('dead');
+    expect(inv.bones).toBe(2); // Pale brute grants 2 bones on stakes kill!
+
+    // Torch fire DoT kill also grants bones
+    const burningStalker = spawnStalkerNearPlayer(world, player, 'stalker', 'burning')!;
+    burningStalker.hp = 4;
+    burningStalker.burnTimer = 2.0;
+    stepStalkersAndDirector(world, player, 'night', 23.2, 0.6, inv);
+    expect(burningStalker.behavior).toBe('dead');
+    expect(inv.bones).toBe(3);
+
+    // Standing Perimeter Torch repels dusk treeline scouts within 10.5m
+    const torchPost = placeBlueprint(world, 'torch_post', 20, 95, 0).structure!;
+    torchPost.complete = true;
+    torchPost.lit = true;
+    const scout = spawnStalkerNearPlayer(world, player, 'stalker', 'stalking_treeline')!;
+    scout.x = 22;
+    scout.z = 92;
+    stepStalkersAndDirector(world, player, 'dusk', 18.5, 0.1, inv);
+    expect(scout.behavior).toBe('retreating');
+  });
 });

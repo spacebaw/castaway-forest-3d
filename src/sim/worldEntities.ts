@@ -385,8 +385,9 @@ export function createIslandWorldState(seed = 409): WorldSimState {
 export function chopTreeInFront(
   world: WorldSimState,
   player: PlayerState,
-  damage = 28
-): { hit: boolean; felled: boolean; tree?: TreeEntity } {
+  damage = 28,
+  inv?: InventoryState
+): { hit: boolean; felled: boolean; harvestedResin: boolean; tree?: TreeEntity } {
   const lookX = Math.sin(player.yaw);
   const lookZ = -Math.cos(player.yaw);
 
@@ -405,31 +406,43 @@ export function chopTreeInFront(
     bestDist = dist;
   }
 
-  if (!best) return { hit: false, felled: false };
+  if (!best) return { hit: false, felled: false, harvestedResin: false };
 
+  const wasPristine = best.hp >= best.maxHp;
   best.hp = Math.max(0, best.hp - damage);
   best.hitFlash = 1.0;
   best.lastChopYaw = player.yaw;
 
+  let harvestedResin = false;
+  if (wasPristine && best.species !== 'palm' && inv) {
+    addResource(inv, 'resin', 1);
+    harvestedResin = true;
+  }
+
   if (best.hp <= 0) {
     best.status = 'falling';
-    // Fall away from the player along chop direction + slight side bias
+    // Fall away from the player along chop direction
     const len = Math.max(0.01, Math.hypot(lookX, lookZ));
     best.fallDirX = lookX / len;
     best.fallDirZ = lookZ / len;
     best.fallAngle = 0.04;
     best.fallVel = 0.35;
-    return { hit: true, felled: true, tree: best };
+    return { hit: true, felled: true, harvestedResin, tree: best };
   }
 
-  return { hit: true, felled: false, tree: best };
+  return { hit: true, felled: false, harvestedResin, tree: best };
 }
 
 /**
- * Updates falling trees and spawns physical 3D logs, sticks, and resin on ground impact.
+ * Updates falling trees, crushes entities beneath falling timber, and spawns physical 3D logs, sticks, and resin on ground impact.
  */
-export function stepTrees(world: WorldSimState, dt: number): { crashedTreeCount: number } {
+export function stepTrees(
+  world: WorldSimState,
+  dt: number,
+  inv?: InventoryState
+): { crashedTreeCount: number; crushedStalkerCount: number } {
   let crashedTreeCount = 0;
+  let crushedStalkerCount = 0;
 
   for (const t of world.trees) {
     if (t.hitFlash > 0) {
@@ -446,7 +459,35 @@ export function stepTrees(world: WorldSimState, dt: number): { crashedTreeCount:
       t.fallAngle = Math.PI * 0.5;
       crashedTreeCount++;
 
-      // Spawn 3 physical heavy Logs along the felled trunk!
+      // Heavy falling trunk impact check against Stalkers & Wildlife along fall corridor
+      for (const st of world.stalkers) {
+        if (st.behavior === 'dead') continue;
+        const rx = st.x - t.x;
+        const rz = st.z - t.z;
+        const proj = rx * t.fallDirX + rz * t.fallDirZ;
+        const perp = Math.abs(rx * -t.fallDirZ + rz * t.fallDirX);
+        if (proj >= 1.2 && proj <= t.height + 0.8 && perp < 1.55) {
+          st.hp = 0;
+          st.behavior = 'dead';
+          st.stateTimer = 8.0;
+          crushedStalkerCount++;
+          if (inv) addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
+        }
+      }
+      for (const w of world.wildlife) {
+        if (!w.alive) continue;
+        const rx = w.x - t.x;
+        const rz = w.z - t.z;
+        const proj = rx * t.fallDirX + rz * t.fallDirZ;
+        const perp = Math.abs(rx * -t.fallDirZ + rz * t.fallDirX);
+        if (proj >= 1.2 && proj <= t.height + 0.8 && perp < 1.35) {
+          w.alive = false;
+          w.respawnTimer = 55;
+          if (inv) addResource(inv, 'raw_meat', w.kind === 'hare' ? 1 : 2);
+        }
+      }
+
+      // Spawn physical heavy Logs aligned end-to-end along the felled trunk!
       const logCount = t.species === 'palm' ? 2 : 3;
       const fallYaw = Math.atan2(t.fallDirX, -t.fallDirZ);
       for (let i = 0; i < logCount; i++) {
@@ -463,6 +504,23 @@ export function stepTrees(world: WorldSimState, dt: number): { crashedTreeCount:
           amount: 1,
           looted: false,
           label: 'Cut Timber Log',
+        });
+      }
+
+      // Spawn Pine Sap Resin glob near felled conifer stump
+      if (t.species !== 'palm') {
+        const rx = t.x + t.fallDirX * 1.15 - t.fallDirZ * 0.45;
+        const rz = t.z + t.fallDirZ * 1.15 + t.fallDirX * 0.45;
+        world.drops.push({
+          id: world.nextEntityId++,
+          kind: 'resin',
+          x: rx,
+          y: getTerrainHeight(rx, rz) + 0.08,
+          z: rz,
+          yaw: fallYaw,
+          amount: 1,
+          looted: false,
+          label: 'Pine Sap Resin',
         });
       }
 
@@ -483,7 +541,7 @@ export function stepTrees(world: WorldSimState, dt: number): { crashedTreeCount:
     }
   }
 
-  return { crashedTreeCount };
+  return { crashedTreeCount, crushedStalkerCount };
 }
 
 export function dropCarriedLog(
@@ -553,6 +611,18 @@ export function placeBlueprint(
   };
 }
 
+function computeShelterCheckpoint(s: StructureEntity): { x: number; z: number } {
+  // Check both ends of the A-frame entrance along s.yaw and pick safe dry ground
+  for (const dir of [-1, 1]) {
+    const cx = s.x + Math.sin(s.yaw) * 2.1 * dir;
+    const cz = s.z - Math.cos(s.yaw) * 2.1 * dir;
+    if (getTerrainHeight(cx, cz) >= WATER_LEVEL + 0.05 && getTerrainSlope(cx, cz) <= 0.36) {
+      return { x: cx, z: cz };
+    }
+  }
+  return { x: s.x, z: s.z };
+}
+
 export function contributeToStructure(
   s: StructureEntity,
   inv: InventoryState,
@@ -607,7 +677,7 @@ export function contributeToStructure(
         s.fuelSeconds = 260;
       }
       if (s.kind === 'shelter') {
-        player.CheckpointPos = { x: s.x, z: s.z + 2.2 };
+        player.CheckpointPos = computeShelterCheckpoint(s);
       }
       return {
         changed: true,
@@ -678,7 +748,7 @@ export function contributeToStructure(
   }
 
   if (s.kind === 'shelter') {
-    player.CheckpointPos = { x: s.x, z: s.z + 2.2 };
+    player.CheckpointPos = computeShelterCheckpoint(s);
     // Collect rainwater dew from shelter tarp & catch breath
     player.vitals.hydration = clamp(player.vitals.hydration + 18, 0, 100);
     player.vitals.stamina = clamp(player.vitals.stamina + 35, 0, 100);
@@ -819,6 +889,12 @@ export function interactWithHovered(
     addResource(inv, 'stones', d.amount);
     d.looted = true;
     return { ok: true, message: `Picked up ${d.amount}x Stone.` };
+  }
+
+  if (d.kind === 'resin') {
+    addResource(inv, 'resin', d.amount);
+    d.looted = true;
+    return { ok: true, message: `Collected ${d.amount}x Pine Sap Resin.` };
   }
 
   if (d.kind === 'spear_pickup') {
@@ -1101,6 +1177,7 @@ export interface CombatEvents {
   hitmarker: boolean;
   headshot: boolean;
   caughtFishBySpear: boolean;
+  retrievedSpearFromWater?: boolean;
   huntedMeatCount: number;
   killedStalkerCount: number;
 }
@@ -1108,12 +1185,14 @@ export interface CombatEvents {
 export function stepProjectiles(
   world: WorldSimState,
   inv: InventoryState,
-  dt: number
+  dt: number,
+  player?: PlayerState
 ): CombatEvents {
   const events: CombatEvents = {
     hitmarker: false,
     headshot: false,
     caughtFishBySpear: false,
+    retrievedSpearFromWater: false,
     huntedMeatCount: 0,
     killedStalkerCount: 0,
   };
@@ -1124,6 +1203,7 @@ export function stepProjectiles(
     if (!p.active) continue;
     p.age += dt;
     if (p.age > 8.0) {
+      dropProjectilePickup(world, p);
       p.active = false;
       continue;
     }
@@ -1145,9 +1225,12 @@ export function stepProjectiles(
           addResource(inv, 'raw_fish', 1);
           events.hitmarker = true;
           events.caughtFishBySpear = true;
-          // Auto-return spear to player or drop at shallow water surface
+          // Auto-return spear to player on coastal fish strike
           if (p.kind === 'spear') {
             inv.unlockedWeapons.spear = true;
+            if (player && player.equippedWeapon === 'hands') {
+              player.equippedWeapon = 'spear';
+            }
           }
           p.active = false;
           break;
@@ -1213,10 +1296,11 @@ export function stepProjectiles(
       }
       if (!p.active) break;
 
-      // 4. Terrain impact
+      // 4. Terrain / deep ocean impact
       const groundY = getTerrainHeight(p.x, p.z);
-      if (p.y <= groundY) {
-        p.y = groundY;
+      const impactFloor = groundY < WATER_LEVEL - 0.65 ? Math.max(groundY, WATER_LEVEL - 0.9) : groundY;
+      if (p.y <= impactFloor) {
+        p.y = impactFloor;
         dropProjectilePickup(world, p);
         p.active = false;
         break;
@@ -1224,12 +1308,37 @@ export function stepProjectiles(
     }
   }
 
+  // Deterministic simulation-step cord retrieval for spears landing in coastal/deep water
+  for (const d of world.drops) {
+    if (!d.looted && d.kind === 'spear_pickup' && d.tetherTimer !== undefined) {
+      d.tetherTimer -= dt;
+      if (d.tetherTimer <= 0) {
+        d.looted = true;
+        inv.unlockedWeapons.spear = true;
+        if (player && player.equippedWeapon === 'hands') {
+          player.equippedWeapon = 'spear';
+        }
+        events.retrievedSpearFromWater = true;
+      }
+    }
+  }
+
+  // Prune spent projectiles and looted transient drops to prevent unbounded memory growth
+  if (world.projectiles.some((p) => !p.active)) {
+    world.projectiles = world.projectiles.filter((p) => p.active);
+  }
+  if (world.drops.some((d) => d.looted && d.kind !== 'luggage')) {
+    world.drops = world.drops.filter((d) => !d.looted || d.kind === 'luggage');
+  }
+
   return events;
 }
 
 function dropProjectilePickup(world: WorldSimState, p: ProjectileEntity): void {
   const yaw = Math.atan2(p.vx, -p.vz);
-  const groundY = Math.max(WATER_LEVEL - 0.3, getTerrainHeight(p.x, p.z));
+  const terrainH = getTerrainHeight(p.x, p.z);
+  const inSurfOrDeep = terrainH < WATER_LEVEL - 0.65;
+  const groundY = Math.max(WATER_LEVEL - 0.25, terrainH);
   world.drops.push({
     id: world.nextEntityId++,
     kind: p.kind === 'spear' ? 'spear_pickup' : 'arrow_pickup',
@@ -1239,6 +1348,7 @@ function dropProjectilePickup(world: WorldSimState, p: ProjectileEntity): void {
     yaw,
     amount: 1,
     looted: false,
+    tetherTimer: p.kind === 'spear' && inSurfOrDeep ? 1.1 : undefined,
     label: p.kind === 'spear' ? 'Crafted Spear' : 'Stone Arrow',
   });
 }
@@ -1461,6 +1571,7 @@ export function spawnStalkerNearPlayer(
 export interface StalkerStepEvents {
   playerHitDamage: number;
   stalkerImpaledOnStakes: boolean;
+  killedStalkerCount: number;
   newScoutSpawned: boolean;
   newNightWaveSpawned: boolean;
 }
@@ -1470,11 +1581,13 @@ export function stepStalkersAndDirector(
   player: PlayerState,
   timePhase: TimeOfDayPhase,
   hours: number,
-  dt: number
+  dt: number,
+  inv?: InventoryState
 ): StalkerStepEvents {
   const events: StalkerStepEvents = {
     playerHitDamage: 0,
     stalkerImpaledOnStakes: false,
+    killedStalkerCount: 0,
     newScoutSpawned: false,
     newNightWaveSpawned: false,
   };
@@ -1511,7 +1624,7 @@ export function stepStalkersAndDirector(
     }
   }
 
-  // Individual Stalker AI + Defensive Stakes Collision
+  // Individual Stalker AI + Defensive Stakes & Perimeter Fire Collision
   for (const st of world.stalkers) {
     if (st.hitFlash > 0) st.hitFlash = Math.max(0, st.hitFlash - dt * 4.5);
     st.animPhase += dt * 7.5;
@@ -1523,13 +1636,15 @@ export function stepStalkersAndDirector(
 
     if (st.attackCooldown > 0) st.attackCooldown = Math.max(0, st.attackCooldown - dt);
 
-    // Fire DoT from Pitch Torch!
+    // Fire DoT from Pitch Torch / Campfire / Perimeter Torch!
     if (st.burnTimer > 0) {
       st.burnTimer -= dt;
       st.hp -= 9.5 * dt;
       if (st.hp <= 0) {
         st.behavior = 'dead';
         st.stateTimer = 8.0;
+        events.killedStalkerCount++;
+        if (inv) addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
         continue;
       }
     }
@@ -1547,14 +1662,22 @@ export function stepStalkersAndDirector(
     st.stateTimer -= dt;
 
     if (st.behavior === 'stalking_treeline') {
-      // Dusk scouting: observe player from ~20-34m, strafe behind pines, flee if rushed or spotlighted close
+      // Dusk scouting: observe player from ~20-34m, strafe behind pines, flee if rushed, spotlighted, or near perimeter torches
       st.yaw = Math.atan2(dirX, -dirZ);
       const tangentX = -dirZ;
       const tangentZ = dirX;
       moveX = tangentX * Math.sin(st.id * 2.1 + st.animPhase * 0.25) * 2.2;
       moveZ = tangentZ * Math.sin(st.id * 2.1 + st.animPhase * 0.25) * 2.2;
 
-      if (dist < 14 || (player.flashlightOn && dist < 21)) {
+      const nearPerimeterFire = world.structures.some(
+        (s) =>
+          s.complete &&
+          s.lit &&
+          (s.kind === 'campfire' || s.kind === 'torch_post') &&
+          Math.hypot(st.x - s.x, st.z - s.z) < 10.5
+      );
+
+      if (dist < 14 || (player.flashlightOn && dist < 21) || nearPerimeterFire) {
         st.behavior = 'retreating';
         st.stateTimer = 4.0;
       } else if (timePhase === 'night') {
@@ -1616,7 +1739,7 @@ export function stepStalkersAndDirector(
     const nz = st.z + moveZ * dt;
     const nh = getTerrainHeight(nx, nz);
 
-    // Check Defensive Log Stakes impalement!
+    // Check Defensive Log Stakes impalement & Perimeter Fire ignition!
     let blockedByStakes = false;
     for (const s of world.structures) {
       if (!s.complete || s.hp <= 0) continue;
@@ -1631,15 +1754,20 @@ export function stepStalkersAndDirector(
             s.hitCooldown = 0.75;
             events.stalkerImpaledOnStakes = true;
 
-            // Knock back off the sharpened spikes
-            const pushX = (st.x - s.x) / Math.max(0.1, sDist);
-            const pushZ = (st.z - s.z) / Math.max(0.1, sDist);
+            // Normalize knockback using current (st.x - s.x, st.z - s.z) distance so stalkers never teleport
+            const rawDx = st.x - s.x;
+            const rawDz = st.z - s.z;
+            const curDist = Math.hypot(rawDx, rawDz);
+            const pushX = curDist > 0.05 ? rawDx / curDist : -dirX;
+            const pushZ = curDist > 0.05 ? rawDz / curDist : -dirZ;
             st.x += pushX * 1.35;
             st.z += pushZ * 1.35;
 
             if (st.hp <= 0) {
               st.behavior = 'dead';
               st.stateTimer = 8.0;
+              events.killedStalkerCount++;
+              if (inv) addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
             } else {
               st.behavior = 'flinching';
               st.stateTimer = 0.85;
@@ -1647,9 +1775,10 @@ export function stepStalkersAndDirector(
           }
           break;
         }
-      } else if (s.kind === 'campfire' && s.lit) {
-        // Dusk scouts & circling stalkers hesitate right on top of open flames
-        if (Math.hypot(nx - s.x, nz - s.z) < 1.35) {
+      } else if ((s.kind === 'campfire' || s.kind === 'torch_post') && s.lit) {
+        // Dusk scouts & charging stalkers catch fire if they rush into Campfires or Standing Perimeter Torches
+        const fireRadius = s.kind === 'campfire' ? 1.35 : 1.2;
+        if (Math.hypot(nx - s.x, nz - s.z) < fireRadius) {
           st.burnTimer = 2.5;
           st.behavior = 'burning';
           st.stateTimer = 1.5;

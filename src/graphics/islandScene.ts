@@ -87,6 +87,8 @@ export class IslandWorldRenderer {
   private readonly barkMat: THREE.MeshStandardMaterial;
   private readonly pineMat: THREE.MeshStandardMaterial;
   private readonly spruceMat: THREE.MeshStandardMaterial;
+  private readonly palmLeafMat: THREE.MeshStandardMaterial;
+  private readonly resinMat: THREE.MeshStandardMaterial;
   private readonly logEndMat: THREE.MeshStandardMaterial;
   private readonly stoneMat: THREE.MeshStandardMaterial;
   private readonly ghostPartMat: THREE.MeshBasicMaterial;
@@ -109,6 +111,16 @@ export class IslandWorldRenderer {
     this.spruceMat = new THREE.MeshStandardMaterial({
       color: 0x172b21,
       roughness: 0.9,
+    });
+    this.palmLeafMat = new THREE.MeshStandardMaterial({
+      color: 0x2f4b23,
+      roughness: 0.85,
+    });
+    this.resinMat = new THREE.MeshStandardMaterial({
+      color: 0xd98a2b,
+      emissive: 0x452205,
+      roughness: 0.28,
+      metalness: 0.05,
     });
     this.stoneMat = new THREE.MeshStandardMaterial({
       color: 0x5c6166,
@@ -376,10 +388,8 @@ export class IslandWorldRenderer {
     palmTrunkGeom.translate(0, 3.9, 0);
     const palmCrownGeom = new THREE.ConeGeometry(2.4, 1.8, 7);
     palmCrownGeom.translate(0, 7.9, 0);
-    const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0x2f4b23, roughness: 0.85 });
-
     this.palmTrunkInst = new THREE.InstancedMesh(palmTrunkGeom, this.barkMat, Math.max(1, palms.length));
-    this.palmCrownInst = new THREE.InstancedMesh(palmCrownGeom, palmLeafMat, Math.max(1, palms.length));
+    this.palmCrownInst = new THREE.InstancedMesh(palmCrownGeom, this.palmLeafMat, Math.max(1, palms.length));
     this.palmTrunkInst.castShadow = true;
     this.palmCrownInst.castShadow = true;
 
@@ -598,7 +608,7 @@ export class IslandWorldRenderer {
           upper.position.y = 3.55 * t.scale;
           const crown = new THREE.Mesh(
             new THREE.ConeGeometry(2.4 * t.scale, 1.8 * t.scale, 7),
-            this.pineMat
+            this.palmLeafMat
           );
           crown.position.y = 7.2 * t.scale;
           trunkGroup.add(upper, crown);
@@ -655,6 +665,14 @@ export class IslandWorldRenderer {
   }
 
   private syncDrops(drops: DroppedItem[]): void {
+    const activeDropIds = new Set(drops.map((d) => d.id));
+    for (const [id, mesh] of this.dropMeshes.entries()) {
+      if (!activeDropIds.has(id)) {
+        this.root.remove(mesh);
+        this.dropMeshes.delete(id);
+      }
+    }
+
     for (const d of drops) {
       let mesh = this.dropMeshes.get(d.id);
       if (!mesh && !d.looted) {
@@ -672,7 +690,8 @@ export class IslandWorldRenderer {
             const beacon = mesh.getObjectByName('loot_glint');
             if (beacon) beacon.visible = false;
           } else {
-            mesh.visible = false;
+            this.root.remove(mesh);
+            this.dropMeshes.delete(d.id);
           }
         } else {
           mesh.visible = true;
@@ -690,13 +709,14 @@ export class IslandWorldRenderer {
         new THREE.CylinderGeometry(0.22, 0.23, 2.35, 10),
         [this.barkMat, this.logEndMat, this.logEndMat]
       );
-      log.rotation.z = Math.PI / 2;
+      // Align cylinder length along local Z so -d.yaw aligns end-to-end with fallDir!
+      log.rotation.x = Math.PI / 2;
       log.castShadow = true;
       log.receiveShadow = true;
       g.add(log);
     } else if (d.kind === 'stick') {
       const s1 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 1.05, 6), this.barkMat);
-      s1.rotation.z = Math.PI / 2;
+      s1.rotation.x = Math.PI / 2;
       s1.position.y = 0.05;
       g.add(s1);
     } else if (d.kind === 'stone') {
@@ -704,6 +724,11 @@ export class IslandWorldRenderer {
       st.scale.set(1.2, 0.72, 1.0);
       st.position.y = 0.1;
       g.add(st);
+    } else if (d.kind === 'resin') {
+      const sap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.14, 1), this.resinMat);
+      sap.scale.set(1.15, 0.85, 1.0);
+      sap.position.y = 0.08;
+      g.add(sap);
     } else if (d.kind === 'spear_pickup' || d.kind === 'arrow_pickup') {
       const len = d.kind === 'spear_pickup' ? 1.85 : 0.85;
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, len, 6), this.barkMat);
@@ -1048,9 +1073,18 @@ export class IslandWorldRenderer {
   }
 
   private syncProjectiles(projectiles: ProjectileEntity[]): void {
+    const activeIds = new Set(projectiles.filter((p) => p.active).map((p) => p.id));
+    for (const [id, mesh] of this.projectileMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.root.remove(mesh);
+        this.projectileMeshes.delete(id);
+      }
+    }
+
     for (const p of projectiles) {
+      if (!p.active) continue;
       let g = this.projectileMeshes.get(p.id);
-      if (!g && p.active) {
+      if (!g) {
         g = new THREE.Group();
         const len = p.kind === 'spear' ? 1.9 : 0.85;
         const shaft = new THREE.Mesh(
@@ -1069,14 +1103,10 @@ export class IslandWorldRenderer {
         this.root.add(g);
       }
 
-      if (g) {
-        g.visible = p.active;
-        if (p.active) {
-          g.position.set(p.x, p.y, p.z);
-          const target = new THREE.Vector3(p.x - p.vx, p.y - p.vy, p.z - p.vz);
-          g.lookAt(target);
-        }
-      }
+      g.visible = true;
+      g.position.set(p.x, p.y, p.z);
+      const target = new THREE.Vector3(p.x - p.vx, p.y - p.vy, p.z - p.vz);
+      g.lookAt(target);
     }
   }
 
@@ -1190,5 +1220,25 @@ export class IslandWorldRenderer {
     g.scale.setScalar(scale);
 
     return { group: g, leftArm, rightArm, leftLeg, rightLeg, fireMesh, bodyMat };
+  }
+
+  public dispose(): void {
+    const disposedGeoms = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.InstancedMesh) {
+        if (obj.geometry && !disposedGeoms.has(obj.geometry)) {
+          disposedGeoms.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      }
+    });
   }
 }

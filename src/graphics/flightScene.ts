@@ -16,6 +16,8 @@ export class FlightIntroRenderer {
   private readonly engineFireLight: THREE.PointLight;
   private readonly cockpitAlarmLight: THREE.PointLight;
   private readonly cockpitDashLight: THREE.PointLight;
+  private readonly stormHemiLight: THREE.HemisphereLight;
+  private readonly lightningDirLight: THREE.DirectionalLight;
 
   private readonly nycGroup = new THREE.Group();
   private readonly cloudGroup = new THREE.Group();
@@ -238,6 +240,14 @@ export class FlightIntroRenderer {
     this.cockpitAlarmLight = new THREE.PointLight(0xff1e14, 0, 4.5);
     this.cockpitAlarmLight.position.set(0.25, 0.42, -0.35);
     this.cockpitGroup.add(this.cockpitAlarmLight);
+
+    // Dedicated dusk/storm ambient + lightning flash directional light (isolated to flight scene)
+    this.stormHemiLight = new THREE.HemisphereLight(0x3a4f70, 0x10141c, 0.55);
+    this.root.add(this.stormHemiLight);
+
+    this.lightningDirLight = new THREE.DirectionalLight(0xdceeff, 0.35);
+    this.lightningDirLight.position.set(18, 45, -60);
+    this.root.add(this.lightningDirLight);
 
     this.aircraftGroup.add(this.cockpitGroup);
     this.root.add(this.aircraftGroup);
@@ -475,8 +485,13 @@ export class FlightIntroRenderer {
       this.islandApproachGroup.position.set(-state.lateralOffset * 1.5, dropY, distZ);
     }
 
-    // Storm background & fog
+    // Storm background, lighting & fog
     const flash = state.lightningFlash;
+    const duskFactor = isTitlePreview ? 1.0 : Math.max(0, 1 - t / 9.0);
+    this.stormHemiLight.intensity = 0.28 + duskFactor * 0.38 + flash * 1.1;
+    this.lightningDirLight.color.setHex(flash > 0.15 ? 0xe4f2ff : 0xc97b52);
+    this.lightningDirLight.intensity = flash > 0.15 ? flash * 3.6 : duskFactor * 0.65;
+
     const bgHex = flash > 0.2 ? 0x5c7594 : isTitlePreview || t < 7 ? 0x101829 : 0x070b12;
     scene.background = new THREE.Color(bgHex);
     if (scene.fog instanceof THREE.FogExp2) {

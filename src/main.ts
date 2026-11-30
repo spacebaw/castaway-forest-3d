@@ -50,7 +50,7 @@ import {
 import { getTerrainHeight, getTerrainSlope, WATER_LEVEL } from './world/terrain';
 import { clamp } from './math/prng';
 
-class CastawayGame {
+export class CastawayGame {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
@@ -88,6 +88,7 @@ class CastawayGame {
   private attackCooldown = 0;
   private aimHoldAmount = 0;
   private bowDrawing = false;
+  private spearAutoSwitchRestore = false;
   private wakeupTimer = 0;
   private footstepAccum = 0;
   private alarmAccum = 0;
@@ -134,11 +135,16 @@ class CastawayGame {
   public setPhase(next: GamePhase): void {
     this.phase = next;
     this.hud.setPhaseUI(next);
+    this.bowDrawing = false;
+    this.aimHoldAmount = 0;
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    this.strikeQueued = false;
 
     const inFlightOrTitle = next === 'title' || next === 'flight_intro';
     this.flightRenderer.root.visible = inFlightOrTitle;
     this.islandRenderer.root.visible = !inFlightOrTitle;
-    this.waterSky.group.visible = !inFlightOrTitle;
+    this.waterSky.setVisible(!inFlightOrTitle);
 
     if (next === 'flight_intro') {
       this.flight = createFlightIntroState();
@@ -164,6 +170,7 @@ class CastawayGame {
 
   public resetFullGame(skipIntro = false): void {
     this.scene.remove(this.islandRenderer.root);
+    this.islandRenderer.dispose();
     this.dayNight = createInitialDayNight();
     this.inv = createInitialInventory();
     this.player = createInitialPlayerState();
@@ -171,6 +178,7 @@ class CastawayGame {
     this.islandRenderer = new IslandWorldRenderer(this.world, this.textures);
     this.scene.add(this.islandRenderer.root);
     this.activeBlueprint = null;
+    this.spearAutoSwitchRestore = false;
     this.hud.setCraftingOpen(false);
 
     if (skipIntro) {
@@ -336,17 +344,27 @@ class CastawayGame {
     });
 
     window.addEventListener('mouseup', (e) => {
+      const canReleaseBow =
+        this.phase === 'survival' && !this.hud.isCraftingOpen() && this.activeBlueprint === null;
       if (e.button === 0) {
-        if (this.bowDrawing && this.player.equippedWeapon === 'bow') {
+        if (canReleaseBow && this.bowDrawing && this.player.equippedWeapon === 'bow') {
           this.releaseBowArrow();
         }
         this.mouseLeftDown = false;
       } else if (e.button === 2) {
-        if (this.bowDrawing && this.player.equippedWeapon === 'bow') {
+        if (canReleaseBow && this.bowDrawing && this.player.equippedWeapon === 'bow') {
           this.releaseBowArrow();
         }
         this.mouseRightDown = false;
       }
+    });
+
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.mouseLeftDown = false;
+      this.mouseRightDown = false;
+      this.bowDrawing = false;
+      this.aimHoldAmount = 0;
     });
 
     window.addEventListener('keydown', (e) => {
@@ -437,12 +455,17 @@ class CastawayGame {
       return;
     }
     this.player.equippedWeapon = w;
+    this.spearAutoSwitchRestore = false;
     this.bowDrawing = false;
     this.aimHoldAmount = 0;
   }
 
   private toggleCraftingModal(open: boolean): void {
     this.hud.setCraftingOpen(open);
+    this.bowDrawing = false;
+    this.aimHoldAmount = 0;
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
     if (open) {
       this.activeBlueprint = null;
       this.exitLockSafe();
@@ -462,6 +485,8 @@ class CastawayGame {
   }
 
   private toggleBuildMode(): void {
+    this.bowDrawing = false;
+    this.aimHoldAmount = 0;
     if (this.activeBlueprint) {
       this.activeBlueprint = null;
     } else {
@@ -570,7 +595,7 @@ class CastawayGame {
 
     // Tree chopping with Tactical Axe!
     if (w === 'axe') {
-      const chop = chopTreeInFront(this.world, this.player, 28);
+      const chop = chopTreeInFront(this.world, this.player, 28, this.inv);
       this.sound.playAxeChop(chop.hit);
       if (chop.hit && chop.tree) {
         this.islandRenderer.spawnWoodChipBurst(
@@ -579,7 +604,9 @@ class CastawayGame {
           chop.tree.z
         );
         if (chop.felled) {
-          this.hud.showToast('TIMBER! Watch the falling trunk — collect Logs with [E]!');
+          this.hud.showToast('TIMBER! Watch the falling trunk — collect Logs & Sap Resin with [E]!');
+        } else if (chop.harvestedResin) {
+          this.hud.showToast('Harvested +1 Pine Sap Resin from bark!');
         }
       }
     } else {
@@ -606,24 +633,10 @@ class CastawayGame {
     this.attackCooldown = 0.45;
     this.aimHoldAmount = 0;
 
-    // Switch to Axe/Hands until spear is picked back up (or auto-tethered from water!)
+    // Switch to Axe/Hands until spear is picked back up or cord-retrieved by stepProjectiles
     this.inv.unlockedWeapons.spear = false;
+    this.spearAutoSwitchRestore = true;
     this.player.equippedWeapon = this.inv.unlockedWeapons.axe ? 'axe' : 'hands';
-
-    // Safety water tether: if thrown into deep surf where player can't wade, return via cord after 1.6s
-    window.setTimeout(() => {
-      if (!this.inv.unlockedWeapons.spear) {
-        const oceanSpear = this.world.drops.find(
-          (d) => !d.looted && d.kind === 'spear_pickup' && getTerrainHeight(d.x, d.z) < -1.1
-        );
-        if (oceanSpear) {
-          oceanSpear.looted = true;
-          this.inv.unlockedWeapons.spear = true;
-          if (this.player.equippedWeapon === 'hands') this.player.equippedWeapon = 'spear';
-          this.hud.showToast('Cord-retrieved Spear from deep surf.');
-        }
-      }
-    }, 1650);
   }
 
   private releaseBowArrow(): void {
@@ -808,9 +821,14 @@ class CastawayGame {
     }
 
     // 4. World Systems: Falling Trees, Structures/Cooking, Fishing, Projectiles, Wildlife & Stalkers
-    const treeEv = stepTrees(this.world, dt);
+    const treeEv = stepTrees(this.world, dt, this.inv);
     if (treeEv.crashedTreeCount > 0) {
       this.sound.playTreeFall();
+      if (treeEv.crushedStalkerCount > 0) {
+        this.hud.triggerHitmarker(true);
+        this.sound.playHitmarker(true);
+        this.hud.showToast('CRUSHED STALKER UNDER FALLING TIMBER (+Mutant Bone)!');
+      }
     }
 
     stepStructures(this.world, dt);
@@ -831,11 +849,22 @@ class CastawayGame {
       }
     }
 
-    const projEv = stepProjectiles(this.world, this.inv, dt);
+    const projEv = stepProjectiles(this.world, this.inv, dt, this.player);
+    if (projEv.retrievedSpearFromWater) {
+      if (this.spearAutoSwitchRestore) {
+        this.player.equippedWeapon = 'spear';
+        this.spearAutoSwitchRestore = false;
+      }
+      this.hud.showToast('Cord-retrieved Spear from coastal surf.');
+    }
     if (projEv.hitmarker) {
       this.hud.triggerHitmarker(projEv.headshot);
       this.sound.playHitmarker(projEv.headshot);
       if (projEv.caughtFishBySpear) {
+        if (this.spearAutoSwitchRestore && this.inv.unlockedWeapons.spear) {
+          this.player.equippedWeapon = 'spear';
+          this.spearAutoSwitchRestore = false;
+        }
         this.sound.playSplash();
         this.hud.showToast('Spear-fished Coastal Salmon (+1 Raw Fish)!');
       } else if (projEv.huntedMeatCount > 0) {
@@ -851,7 +880,8 @@ class CastawayGame {
       this.player,
       timePhase,
       this.dayNight.hours,
-      dt
+      dt,
+      this.inv
     );
     if (stalkerEv.newScoutSpawned) {
       this.sound.playStalkerAlert(false);
@@ -954,7 +984,8 @@ class CastawayGame {
   };
 }
 
-const game = new CastawayGame();
-
-// Expose clean diagnostic handle for automated integration tests
-(window as unknown as { __CASTAWAY_GAME__?: CastawayGame }).__CASTAWAY_GAME__ = game;
+if (typeof document !== 'undefined' && document.getElementById('webgl-canvas')) {
+  const game = new CastawayGame();
+  // Expose clean diagnostic handle for automated integration tests
+  (window as unknown as { __CASTAWAY_GAME__?: CastawayGame }).__CASTAWAY_GAME__ = game;
+}

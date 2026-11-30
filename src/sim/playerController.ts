@@ -107,6 +107,21 @@ export function stepPlayerMovement(
     }
   }
 
+  // Collide against large coastal boulders unless jumping above them
+  for (const b of world.boulders) {
+    if (b.scale < 1.05) continue;
+    if (player.y - 1.45 > b.y + b.scale * 0.72) continue;
+    const dx = nextX - b.x;
+    const dz = nextZ - b.z;
+    const minDist = b.scale * 0.85 + 0.32;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < minDist * minDist && dSq > 0.0001) {
+      const d = Math.sqrt(dSq);
+      nextX = b.x + (dx / d) * minDist;
+      nextZ = b.z + (dz / d) * minDist;
+    }
+  }
+
   // Collide against main fuselage tube at CRASH_SITE (oriented slightly angled on beach)
   const fdx = nextX - CRASH_SITE.x;
   const fdz = nextZ - CRASH_SITE.z;

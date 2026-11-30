@@ -109,7 +109,7 @@ export interface TreeEntity {
 
 export interface DroppedItem {
   id: number;
-  kind: 'log' | 'stick' | 'stone' | 'spear_pickup' | 'arrow_pickup' | 'luggage';
+  kind: 'log' | 'stick' | 'stone' | 'resin' | 'spear_pickup' | 'arrow_pickup' | 'luggage';
   x: number;
   y: number;
   z: number;
@@ -117,6 +117,7 @@ export interface DroppedItem {
   amount: number;
   looted: boolean;
   label: string;
+  tetherTimer?: number;
   luggageContents?: Partial<Record<ResourceId, number>> & { unlockAxe?: boolean };
 }
 

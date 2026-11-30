@@ -1,4 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import html from '../index.html?raw';
+import mainSrc from '../src/main.ts?raw';
+import hudSrc from '../src/ui/hud.ts?raw';
 import * as THREE from 'three';
 import { createIslandTerrainGeometry, PLAYER_CRASH_SPAWN, CRASH_SITE } from '../src/world/terrain';
 import { WaterAndSkySystem } from '../src/graphics/waterSky';
@@ -199,5 +202,84 @@ describe('Three.js Right-Handed Coordinate & Scene Graph Verification', () => {
     }
     expect(vm.worldTorchLight.intensity).toBeGreaterThan(2.0);
     expect(vm.worldFlashlight.intensity).toBeGreaterThan(4.0);
+
+    islandVis.dispose();
+  });
+
+  it('aligns felled 3D timber log meshes colinearly along the fallen tree trunk and isolates flight lighting', () => {
+    const scene = new THREE.Scene();
+    const ws = new WaterAndSkySystem(scene);
+    ws.setVisible(false);
+    expect(ws.group.visible).toBe(false);
+    expect(ws.sunLight.visible).toBe(false);
+    expect(ws.hemiLight.visible).toBe(false);
+
+    // Verify custom Sky & Water GLSL fragment shaders include Three.js tonemapping & colorspace chunks and expand cleanly
+    const { sky, water } = ws.getMaterials();
+    for (const mat of [sky, water]) {
+      expect(mat.fragmentShader).toContain('#include <tonemapping_fragment>');
+      expect(mat.fragmentShader).toContain('#include <colorspace_fragment>');
+      const expanded = mat.fragmentShader.replace(
+        /#include <(\w+)>/g,
+        (_, chunk: string) => (THREE.ShaderChunk as Record<string, string>)[chunk] ?? `MISSING_${chunk}`
+      );
+      expect(expanded).not.toContain('MISSING_');
+      const openBraces = (expanded.match(/\{/g) ?? []).length;
+      const closeBraces = (expanded.match(/\}/g) ?? []).length;
+      expect(openBraces).toBe(closeBraces);
+    }
+
+    // Verify felled 3D log cylinder world axis matches tree fallDir across arbitrary chop angles
+    const tex = createDummyTextures();
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const islandVis = new IslandWorldRenderer(world, tex);
+
+    const tree = world.trees[0];
+    const chopYaw = 0.65;
+    player.yaw = chopYaw;
+    player.x = tree.x - Math.sin(chopYaw) * 2.0;
+    player.z = tree.z + Math.cos(chopYaw) * 2.0;
+
+    for (let c = 0; c < 5; c++) chopTreeInFront(world, player, 35);
+    for (let s = 0; s < 40; s++) stepTrees(world, 0.05);
+
+    islandVis.update(world, player, null, 1.0, 0.016);
+    islandVis.root.updateMatrixWorld(true);
+
+    // Find a spawned log mesh and verify its cylinder Y-axis in world space is parallel to (fallDirX, 0, fallDirZ)
+    const logDrop = world.drops.find((d) => d.kind === 'log' && !d.looted)!;
+    expect(logDrop).toBeDefined();
+
+    let foundLogCyl: THREE.Mesh | undefined;
+    islandVis.root.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.parent &&
+        Math.hypot(obj.parent.position.x - logDrop.x, obj.parent.position.z - logDrop.z) < 0.01
+      ) {
+        foundLogCyl = obj;
+      }
+    });
+    expect(foundLogCyl).toBeDefined();
+    const worldAxis = new THREE.Vector3(0, 1, 0)
+      .transformDirection(foundLogCyl!.matrixWorld)
+      .normalize();
+    const alignment = Math.abs(worldAxis.x * tree.fallDirX + worldAxis.z * tree.fallDirZ);
+    expect(alignment).toBeGreaterThan(0.99);
+
+    islandVis.dispose();
+  });
+
+  it('verifies every DOM ID referenced by CastawayGame and TacticalHud exists in index.html', () => {
+    const htmlIds = new Set(Array.from(html.matchAll(/id="([^"]+)"/g), (m) => m[1]));
+    const codeIds = [
+      ...Array.from(mainSrc.matchAll(/getElementById\('([^']+)'\)/g), (m) => m[1]),
+      ...Array.from(hudSrc.matchAll(/getElementById\('([^']+)'\)/g), (m) => m[1]),
+    ];
+    expect(codeIds.length).toBeGreaterThan(20);
+    for (const id of codeIds) {
+      expect(htmlIds.has(id), `Missing #${id} in index.html`).toBe(true);
+    }
   });
 });
