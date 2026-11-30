@@ -34,8 +34,10 @@ import {
   dropCarriedLog,
   interactWithHovered,
   performMeleeStrike,
+  performTacticalShove,
   placeBlueprint,
   spawnProjectile,
+  spawnStalkerNearPlayer,
   stepFishing,
   stepProjectiles,
   stepStalkersAndDirector,
@@ -168,8 +170,8 @@ export class CastawayGame {
       this.camera.fov = 68;
       this.camera.updateProjectionMatrix();
       this.hud.showToast(
-        'SURVIVED IMPACT — Salvage the Tactical Axe from the orange crash case ahead [E]',
-        6.0
+        'SURVIVED IMPACT — Tactical Axe [1] equipped! Hold [LMB] Slash • [RMB] Block • [Q] Shove • [E] Loot Case',
+        6.5
       );
     } else if (next === 'survival') {
       this.sound.setFlightEngineDrone(false);
@@ -289,6 +291,12 @@ export class CastawayGame {
       });
     });
 
+    document.getElementById('slot-shove')!.addEventListener('click', () => {
+      this.handleShove();
+    });
+    document.getElementById('slot-lure')!.addEventListener('click', () => {
+      this.handleLureStalker();
+    });
     document.getElementById('slot-light')!.addEventListener('click', () => {
       this.player.flashlightOn = !this.player.flashlightOn;
     });
@@ -355,6 +363,12 @@ export class CastawayGame {
         this.mouseRightDown = true;
         if (this.activeBlueprint) {
           this.activeBlueprint = null;
+        } else {
+          const w = this.player.equippedWeapon;
+          if (w === 'axe' || w === 'torch' || w === 'hands') {
+            this.player.blocking = true;
+            this.player.blockRaiseTimer = 0.65;
+          }
         }
       }
     });
@@ -372,6 +386,7 @@ export class CastawayGame {
           this.releaseBowArrow();
         }
         this.mouseRightDown = false;
+        this.player.blocking = false;
       }
     });
 
@@ -379,6 +394,7 @@ export class CastawayGame {
       this.keys.clear();
       this.mouseLeftDown = false;
       this.mouseRightDown = false;
+      this.player.blocking = false;
       this.bowDrawing = false;
       this.aimHoldAmount = 0;
     });
@@ -420,6 +436,8 @@ export class CastawayGame {
 
       if (code === 'Space') this.jumpQueued = true;
       if (code === 'KeyE') this.handleInteract();
+      if (code === 'KeyQ') this.handleShove();
+      if (code === 'KeyH') this.handleLureStalker();
       if (code === 'KeyL') this.player.flashlightOn = !this.player.flashlightOn;
       if (code === 'KeyM') {
         this.gpsZoomed = !this.gpsZoomed;
@@ -457,6 +475,7 @@ export class CastawayGame {
         if (code === 'Digit3') this.equipSlot('bow');
         if (code === 'Digit4') this.equipSlot('rod');
         if (code === 'Digit5') this.equipSlot('torch');
+        if (code === 'Digit6') this.equipSlot('hands');
       }
     });
 
@@ -535,6 +554,43 @@ export class CastawayGame {
     }
   }
 
+  private handleShove(): void {
+    this.viewmodels.triggerSwing('shove');
+    const res = performTacticalShove(this.world, this.player, this.inv);
+    if (res.hitCount > 0) {
+      this.hud.triggerHitmarker(res.killedCount > 0);
+      this.sound.playHitmarker(res.killedCount > 0);
+      this.hud.showToast(
+        res.killedCount > 0
+          ? 'FINISH BLOW! Monster knocked out (+18 HP)!'
+          : `SHOVED ${res.hitCount > 1 ? 'MONSTERS' : 'STALKER'} BACK — STUNNED! [LMB] SLASH!`
+      );
+    } else {
+      this.sound.playAxeChop(false);
+    }
+  }
+
+  private handleLureStalker(): void {
+    const live = this.world.stalkers.filter((s) => s.behavior !== 'dead');
+    const scout = live.find((s) => s.behavior === 'stalking_treeline' || s.behavior === 'circling');
+    if (scout) {
+      scout.behavior = 'charging';
+      scout.stateTimer = 5.0;
+      this.sound.playStalkerAlert(true);
+      this.hud.showToast('WAR CRY! Stalker charging in — Hold [LMB] to Slash or [RMB] to Block!');
+      return;
+    }
+    if (live.length >= 3) {
+      this.hud.showToast('Stalkers already engaged nearby!');
+      return;
+    }
+    const spawned = spawnStalkerNearPlayer(this.world, this.player, 'stalker', 'charging');
+    if (spawned) {
+      this.sound.playStalkerAlert(true);
+      this.hud.showToast('CHALLENGED THE FOREST — Stalker rushing out of the pines!');
+    }
+  }
+
   private handlePrimaryPress(): void {
     // 1. Place Blueprint if in Build Mode
     if (this.activeBlueprint) {
@@ -584,14 +640,20 @@ export class CastawayGame {
 
     if (this.attackCooldown > 0) return;
 
-    // 4. Spear Aimed Throw vs Melee Thrust
+    // 4. Spear Aimed Throw vs Guard Counter-Bash vs Melee Cleave
     if (w === 'spear' && this.mouseRightDown && this.aimHoldAmount > 0.25) {
       this.throwEquippedSpear();
       return;
     }
 
+    if (this.player.blocking && this.player.shoveCooldown <= 0) {
+      this.handleShove();
+      this.attackCooldown = 0.28;
+      return;
+    }
+
     // 5. Melee Strike (Axe / Spear / Torch / Hands)
-    this.attackCooldown = w === 'spear' ? 0.34 : 0.42;
+    this.attackCooldown = w === 'spear' ? 0.32 : 0.36;
     this.viewmodels.triggerSwing(w === 'spear' ? 'jab' : 'chop');
 
     const combat = performMeleeStrike(
@@ -609,6 +671,10 @@ export class CastawayGame {
         this.hud.showToast('Speared a Coastal Fish (+1 Raw Fish)! Cook it over a Campfire.');
       } else if (combat.huntedMeatCount > 0) {
         this.hud.showToast(`Harvested +${combat.huntedMeatCount} Raw Game Meat & Hide!`);
+      } else if (combat.killedStalkerCount > 0) {
+        this.hud.showToast('STALKER SLAIN! (+18 HP Adrenaline Heal & +Mutant Bone)');
+      } else if (combat.counterStrike) {
+        this.hud.showToast('⚡ COUNTER-STRIKE! (1.5x Damage & Heavy Stagger!)');
       }
       return;
     }
@@ -819,8 +885,24 @@ export class CastawayGame {
     this.scene.background = null;
     this.waterSky.update(this.elapsed, atmos, this.player.x, this.player.z);
 
-    // 3. Aim / Bow Draw & Camera FOV
+    // 3. Aim / Bow Draw, Guard Sync, Hold-to-Slash Combo & Camera FOV
     if (this.attackCooldown > 0) this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    const curW = this.player.equippedWeapon;
+    this.player.blocking =
+      this.mouseRightDown &&
+      !this.activeBlueprint &&
+      !this.hud.isCraftingOpen() &&
+      (curW === 'axe' || curW === 'torch' || curW === 'hands');
+
+    if (
+      this.mouseLeftDown &&
+      this.attackCooldown <= 0 &&
+      !this.activeBlueprint &&
+      !this.hud.isCraftingOpen() &&
+      (curW === 'axe' || curW === 'spear' || curW === 'torch' || curW === 'hands')
+    ) {
+      this.handlePrimaryPress();
+    }
     const wantsAim =
       (this.player.equippedWeapon === 'bow' &&
         (this.bowDrawing || this.mouseRightDown) &&
@@ -914,9 +996,24 @@ export class CastawayGame {
       this.sound.playHitmarker(true);
       this.hud.showToast('Stalker impaled on your Sharpened Log Stakes!');
     }
-    if (stalkerEv.playerHitDamage > 0) {
+    if (stalkerEv.stalkerWindingUp) {
+      this.sound.playStalkerAlert(false);
+    }
+    if (stalkerEv.blockedAttack) {
+      this.sound.playSnapBuild();
+      this.hud.triggerHitmarker(false);
+      this.hud.showToast('🛡 BLOCKED CLAW ATTACK — STALKER STAGGERED! COUNTER [LMB]!');
+    }
+    if (stalkerEv.triggeredSecondWind) {
+      this.sound.playThunder(false);
+      this.hud.triggerDamageFlash(0.55);
+      this.hud.showToast(
+        `⚡ SECOND WIND! Monsters blasted back & stunned (${this.player.adrenalineCharges} left) — FIGHT BACK!`,
+        4.5
+      );
+    } else if (stalkerEv.playerHitDamage > 0) {
       this.sound.playPlayerHit();
-      this.hud.triggerDamageFlash(0.92);
+      this.hud.triggerDamageFlash(0.85);
     }
 
     // 5. Player Vitals & Campfire Warmth

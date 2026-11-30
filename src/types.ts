@@ -79,6 +79,11 @@ export interface PlayerState {
   equippedWeapon: WeaponId;
   vitals: PlayerVitals;
   noiseLevel: number; // 0..1 affects wildlife skittishness & dusk stalker detection
+  blocking: boolean;
+  blockRaiseTimer: number; // >0 window for automatic parry shockwave
+  shoveCooldown: number;
+  adrenalineCharges: number; // Auto-triggers Second Wind instead of dying!
+  adrenalineRechargeTimer: number;
   burnProtectionTimer: number;
   CheckpointPos: { x: number; z: number } | null;
 }
@@ -118,7 +123,11 @@ export interface DroppedItem {
   looted: boolean;
   label: string;
   tetherTimer?: number;
-  luggageContents?: Partial<Record<ResourceId, number>> & { unlockAxe?: boolean };
+  luggageContents?: Partial<Record<ResourceId, number>> & {
+    unlockAxe?: boolean;
+    unlockSpear?: boolean;
+    bonusArmor?: number;
+  };
 }
 
 export interface BlueprintCost {
@@ -213,6 +222,7 @@ export type StalkerBehavior =
   | 'stalking_treeline'
   | 'circling'
   | 'charging'
+  | 'windup'
   | 'flinching'
   | 'burning'
   | 'retreating'

@@ -30,7 +30,8 @@ export class FirstPersonViewmodels {
   private swayY = 0;
   private swingProgress = 0;
   private swingDuration = 0.38;
-  private swingType: 'chop' | 'jab' | 'throw' = 'chop';
+  private swingType: 'chop' | 'jab' | 'throw' | 'shove' = 'chop';
+  private guardBlend = 0;
 
   constructor(worldCamera: THREE.PerspectiveCamera, textures: ProceduralTextureSet) {
     // Crisp rim & top key lighting for tactical hands, brushed steel & wood grain
@@ -486,9 +487,9 @@ export class FirstPersonViewmodels {
     worldCamera.add(this.worldTorchLight);
   }
 
-  public triggerSwing(type: 'chop' | 'jab' | 'throw' = 'chop'): void {
+  public triggerSwing(type: 'chop' | 'jab' | 'throw' | 'shove' = 'chop'): void {
     this.swingType = type;
-    this.swingDuration = type === 'jab' ? 0.28 : 0.34;
+    this.swingDuration = type === 'jab' || type === 'shove' ? 0.26 : 0.33;
     this.swingProgress = 0.001;
   }
 
@@ -561,6 +562,21 @@ export class FirstPersonViewmodels {
     this.rightHandPivot.position.set(0, 0, 0);
     this.rightHandPivot.rotation.set(0, 0, 0);
 
+    // Defensive CQC Block / Guard Stance when holding [RMB] with Axe, Torch, or Hands!
+    const targetGuard =
+      player.blocking &&
+      (player.equippedWeapon === 'axe' ||
+        player.equippedWeapon === 'torch' ||
+        player.equippedWeapon === 'hands')
+        ? 1
+        : 0;
+    this.guardBlend += (targetGuard - this.guardBlend) * Math.min(1, dt * 14);
+    if (this.guardBlend > 0.01 && this.swingProgress === 0) {
+      const g = this.guardBlend;
+      this.rightHandPivot.position.set(-0.18 * g, 0.11 * g, 0.08 * g);
+      this.rightHandPivot.rotation.set(0.18 * g, 0.35 * g, 0.72 * g);
+    }
+
     // Spear throw ready pose when holding RMB
     if (player.equippedWeapon === 'spear' && aimHoldAmount > 0.02 && this.swingProgress === 0) {
       this.rightHandPivot.position.set(
@@ -620,6 +636,10 @@ export class FirstPersonViewmodels {
             this.rightHandPivot.rotation.set(-0.9 * k, 0.35 * k, 0.4 * k);
             this.rightHandPivot.position.set(-0.11 * k, -0.12 * k, -0.16 * k);
           }
+        } else if (this.swingType === 'shove') {
+          const bash = Math.sin(p * Math.PI);
+          this.rightHandPivot.position.set(-0.16 * bash, 0.09 * bash, -0.36 * bash);
+          this.rightHandPivot.rotation.set(0.12 * bash, 0.25 * bash, 0.65 * bash);
         } else {
           const thrust = Math.sin(p * Math.PI);
           this.rightHandPivot.position.set(-0.04 * thrust, 0.04 * thrust, -0.44 * thrust);

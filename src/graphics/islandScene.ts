@@ -842,15 +842,32 @@ export class IslandWorldRenderer {
         continue;
       }
 
-      g.rotation.x = st.behavior === 'charging' ? 0.26 : 0.11;
-      const swing =
-        Math.sin(st.animPhase) * (st.behavior === 'stalking_treeline' ? 0.26 : 0.88);
-      rec.leftArm.rotation.x = -0.58 + swing;
-      rec.rightArm.rotation.x = -0.58 - swing;
-      rec.leftLeg.rotation.x = -swing * 0.72;
-      rec.rightLeg.rotation.x = swing * 0.72;
-
-      rec.bodyMat.emissive.setHex(st.hitFlash > 0.15 ? 0x6e1812 : 0x000000);
+      if (st.behavior === 'windup') {
+        // Unmistakable overhead double-claw lunge windup telegraph!
+        g.rotation.x = -0.14;
+        rec.leftArm.rotation.set(-2.35, 0, -0.32);
+        rec.rightArm.rotation.set(-2.35, 0, 0.32);
+        rec.leftLeg.rotation.x = 0.25;
+        rec.rightLeg.rotation.x = -0.25;
+        rec.bodyMat.emissive.setHex(0x6e260c);
+      } else if (st.behavior === 'flinching') {
+        // Staggered / parried reel-back pose!
+        g.rotation.x = -0.28;
+        rec.leftArm.rotation.set(-0.3, 0, -0.65);
+        rec.rightArm.rotation.set(-0.3, 0, 0.65);
+        rec.leftLeg.rotation.x = -0.2;
+        rec.rightLeg.rotation.x = 0.2;
+        rec.bodyMat.emissive.setHex(st.hitFlash > 0.15 ? 0x6e1812 : 0x1f2822);
+      } else {
+        g.rotation.x = st.behavior === 'charging' ? 0.26 : 0.11;
+        const swing =
+          Math.sin(st.animPhase) * (st.behavior === 'stalking_treeline' ? 0.26 : 0.88);
+        rec.leftArm.rotation.set(-0.58 + swing, 0, 0);
+        rec.rightArm.rotation.set(-0.58 - swing, 0, 0);
+        rec.leftLeg.rotation.x = -swing * 0.72;
+        rec.rightLeg.rotation.x = swing * 0.72;
+        rec.bodyMat.emissive.setHex(st.hitFlash > 0.15 ? 0x6e1812 : 0x000000);
+      }
 
       rec.fireMesh.visible = st.burnTimer > 0;
       if (rec.fireMesh.visible) {

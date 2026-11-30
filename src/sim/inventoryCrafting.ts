@@ -94,7 +94,7 @@ export function createInitialInventory(): InventoryState {
     medkit: 0,
     unlockedWeapons: {
       hands: true,
-      axe: false, // Looted right in front of player at crash crate (or unlocked on pickup)
+      axe: true, // Ready in hand immediately from crash wakeup so player can fight right away!
       spear: false,
       bow: false,
       rod: false,
@@ -112,7 +112,7 @@ export function createInitialPlayerState(): PlayerState {
     vx: 0,
     vy: 0,
     vz: 0,
-    yaw: 0.55, // Facing NNE right toward orange Tactical Axe case & smoking fuselage
+    yaw: 0.55, // Facing NNE right toward orange Tactical Case & smoking fuselage
     pitch: 0.02,
     onGround: true,
     inWater: false,
@@ -120,16 +120,21 @@ export function createInitialPlayerState(): PlayerState {
     sprinting: false,
     flashlightOn: false,
     gpsOpen: true, // Mini tactical GPS visible in HUD; [M] toggles full close-up inspection
-    equippedWeapon: 'hands',
+    equippedWeapon: 'axe',
     vitals: {
-      health: 86,
-      armor: 15,
+      health: 100,
+      armor: 30,
       stamina: 100,
-      hunger: 78,
-      hydration: 80,
-      warmth: 85,
+      hunger: 85,
+      hydration: 85,
+      warmth: 90,
     },
     noiseLevel: 0.15,
+    blocking: false,
+    blockRaiseTimer: 0,
+    shoveCooldown: 0,
+    adrenalineCharges: 3,
+    adrenalineRechargeTimer: 0,
     burnProtectionTimer: 0,
     CheckpointPos: null,
   };

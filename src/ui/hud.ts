@@ -9,6 +9,7 @@ import { FlightIntroState } from '../sim/flightIntro';
 import { DayNightState, formatMilitaryTime, getTimePhase } from '../sim/dayNight';
 import {
   BLUEPRINT_LABELS,
+  findClosestCombatTarget,
   findHoveredInteractable,
   WorldSimState,
 } from '../sim/worldEntities';
@@ -40,6 +41,11 @@ export class TacticalHud {
   private readonly fishingHud = document.getElementById('fishing-hud')!;
   private readonly fishingStatus = document.getElementById('fishing-status')!;
   private readonly tensionFill = document.getElementById('tension-fill')!;
+  private readonly combatTargetHud = document.getElementById('combat-target-hud')!;
+  private readonly ctName = document.getElementById('ct-name')!;
+  private readonly ctState = document.getElementById('ct-state')!;
+  private readonly ctBarFill = document.getElementById('ct-bar-fill')!;
+  private readonly ctHint = document.getElementById('ct-hint')!;
 
   private readonly buildBar = document.getElementById('build-bar')!;
   private readonly gpsDevice = document.getElementById('gps-device')!;
@@ -217,11 +223,11 @@ export class TacticalHud {
       world.structures.some((s) => s.complete && s.kind === 'stakes');
 
     const objs = [
-      { done: hasAxe, text: 'Salvage Tactical Axe from orange crash case [E]' },
+      { done: hasAxe, text: 'Axe Ready [1] — Loot orange crash case ahead [E]' },
       { done: hasCampOrShelter, text: 'Chop trees & Snap-Build Campfire or Shelter [B]' },
       { done: hasCraftedGear, text: 'Craft Spear, Bow, or Fishing Rod in Pack [TAB]' },
       { done: hasCookedOrStakes, text: 'Fish/Hunt & Grill food + place Log Stakes' },
-      { done: dayNight.survivedFirstNight, text: 'Fend off Forest Stalkers until Dawn (06:00)' },
+      { done: dayNight.survivedFirstNight, text: 'Fight off Stalkers ([LMB]/[RMB]/[Q] or [H] Lure)' },
     ];
     this.objectivesList.innerHTML = objs
       .map((o) => `<li class="${o.done ? 'done' : ''}">${o.done ? '✓' : '▸'} ${o.text}</li>`)
@@ -241,7 +247,11 @@ export class TacticalHud {
     setBar('hydration', player.vitals.hydration);
     setBar('warmth', player.vitals.warmth);
 
-    // Shoulder Log Badge
+    // Adrenaline Second-Wind & Shoulder Log Badges
+    const adrBadge = document.getElementById('adrenaline-badge')!;
+    adrBadge.textContent = `⚡ SECOND WIND: ${player.adrenalineCharges}/3`;
+    adrBadge.style.opacity = player.adrenalineCharges > 0 ? '1' : '0.45';
+
     const logBadge = document.getElementById('shoulder-log-badge')!;
     logBadge.classList.toggle('hidden', inv.logs === 0);
     logBadge.textContent = `SHOULDER LOGS: ${inv.logs}/${MAX_CARRIED_LOGS} [G DROP]`;
@@ -313,6 +323,44 @@ export class TacticalHud {
       this.tensionFill.style.width = `${Math.min(100, Math.round(fs.tension))}%`;
       this.tensionFill.style.background =
         fs.tension > 75 ? '#e03428' : fs.fishPulling ? '#e29a3b' : '#69cf88';
+    }
+
+    // Enemy Target Health & Counter-Attack HUD
+    const targetInfo =
+      fs.phase === 'idle' ? findClosestCombatTarget(world, player, 24.0) : null;
+    if (targetInfo) {
+      const st = targetInfo.stalker;
+      this.combatTargetHud.classList.remove('hidden');
+      this.combatTargetHud.classList.toggle('windup', st.behavior === 'windup');
+      this.ctName.textContent =
+        st.kind === 'pale_brute' ? 'PALE BRUTE' : 'FOREST STALKER';
+      const pct = Math.max(0, Math.min(100, Math.round((st.hp / st.maxHp) * 100)));
+      this.ctBarFill.style.width = `${pct}%`;
+
+      this.ctState.classList.remove('danger', 'stunned');
+      if (st.behavior === 'windup') {
+        this.ctState.textContent = '⚠ LUNGE WINDUP!';
+        this.ctState.classList.add('danger');
+        this.ctHint.textContent = 'COUNTER NOW [LMB] • BLOCK [RMB] • SHOVE [Q]!';
+      } else if (st.behavior === 'flinching') {
+        this.ctState.textContent = 'STUNNED — FINISH IT!';
+        this.ctState.classList.add('stunned');
+        this.ctHint.textContent = 'HOLD [LMB] TO CLEAVE WHILE STAGGERED!';
+      } else if (st.behavior === 'burning') {
+        this.ctState.textContent = 'BURNING!';
+        this.ctState.classList.add('stunned');
+        this.ctHint.textContent = '[LMB] SLASH • [Q] SHOVE';
+      } else if (st.behavior === 'stalking_treeline') {
+        this.ctState.textContent = `${Math.round(targetInfo.dist)}M • SCOUTING`;
+        this.ctHint.textContent = 'RUSH IN OR PRESS [H] TO CHALLENGE!';
+      } else {
+        this.ctState.textContent = `${Math.round(targetInfo.dist)}M • ${st.behavior.toUpperCase()}`;
+        this.ctHint.textContent = player.blocking
+          ? '🛡 GUARD UP (80% DMG BLOCK) • [LMB] BASH!'
+          : '[LMB] HOLD SLASH • [RMB] BLOCK • [Q] SHOVE';
+      }
+    } else {
+      this.combatTargetHud.classList.add('hidden');
     }
 
     // Handheld Tactical GPS Canvas

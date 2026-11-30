@@ -35,8 +35,10 @@
           <div class="controls-grid">
             <div><kbd>W A S D</kbd> Move / Pilot Yoke</div>
             <div><kbd>MOUSE</kbd> 360° Aim &amp; Look</div>
-            <div><kbd>LMB</kbd> Chop / Strike / Cast / Shoot</div>
-            <div><kbd>RMB</kbd> Draw Bow / Aim Spear Throw</div>
+            <div><kbd>LMB</kbd> Slash (Hold Combo) / Cast / Shoot</div>
+            <div><kbd>RMB</kbd> Block &amp; Parry / Draw Bow / Aim Spear</div>
+            <div><kbd>Q</kbd> Quick Shove / Stun Monsters</div>
+            <div><kbd>H</kbd> Challenge / Lure Stalker</div>
             <div><kbd>E</kbd> Loot / Snap-Build / Cook</div>
             <div><kbd>B</kbd> Snap-Build Blueprints (<kbd>R</kbd> Rotate)</div>
             <div><kbd>TAB</kbd> Tactical Pack &amp; Crafting</div>
@@ -75,8 +77,19 @@
         <!-- Top-Center Toast / Alert Feed -->
         <div id="toast-banner" class="toast-banner"></div>
 
-        <!-- Center Crosshair, Hitmarker & Fishing Tension -->
+        <!-- Center Crosshair, Enemy Combat Bar, Hitmarker & Fishing Tension -->
         <div class="center-reticle-wrap">
+          <div id="combat-target-hud" class="combat-target-hud hidden">
+            <div class="ct-top">
+              <span id="ct-name">FOREST STALKER</span>
+              <span id="ct-state" class="ct-state">CHARGING</span>
+            </div>
+            <div class="ct-bar-track">
+              <div id="ct-bar-fill" class="ct-bar-fill"></div>
+            </div>
+            <div id="ct-hint" class="ct-hint">[LMB] HOLD SLASH • [RMB] BLOCK • [Q] SHOVE</div>
+          </div>
+
           <div id="fishing-hud" class="fishing-hud hidden">
             <div id="fishing-status" class="fishing-status">REELING</div>
             <div class="tension-track">
@@ -109,6 +122,7 @@
 
         <!-- Bottom-Left Vitals & Carried Logs -->
         <div class="vitals-panel">
+          <div id="adrenaline-badge" class="adrenaline-badge">⚡ SECOND WIND: 3/3</div>
           <div id="shoulder-log-badge" class="log-badge hidden">SHOULDER LOGS: 0/3 [G DROP]</div>
           <div class="vital-row"><label>HP</label><div class="bar"><div id="bar-hp" class="fill hp"></div></div><span id="val-hp">86</span></div>
           <div class="vital-row"><label>ARM</label><div class="bar"><div id="bar-armor" class="fill armor"></div></div><span id="val-armor">15</span></div>
@@ -125,6 +139,8 @@
           <div class="slot" data-slot="bow"><span class="key">3</span><span class="name">Bow <em id="hud-arrows">0</em></span></div>
           <div class="slot" data-slot="rod"><span class="key">4</span><span class="name">Fish Rod</span></div>
           <div class="slot" data-slot="torch"><span class="key">5</span><span class="name">Torch</span></div>
+          <div class="slot util" id="slot-shove"><span class="key">Q</span><span class="name">Shove</span></div>
+          <div class="slot util" id="slot-lure"><span class="key">H</span><span class="name">Lure Fight</span></div>
           <div class="slot util" id="slot-light"><span class="key">L</span><span class="name">Light</span></div>
           <div class="slot util" id="slot-eat"><span class="key">F</span><span class="name">Provisions <em id="hud-food">1</em></span></div>
           <div class="slot util" id="slot-pack"><span class="key">TAB</span><span class="name">Craft Pack</span></div>

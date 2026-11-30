@@ -435,6 +435,77 @@ kbd {
   color: #f4f7f5;
 }
 
+/* Enemy Target Combat Bar & Assist Prompt */
+.combat-target-hud {
+  position: absolute;
+  bottom: 42px;
+  width: 276px;
+  padding: 7px 10px;
+  background: rgba(10, 14, 18, 0.9);
+  border: 1px solid rgba(217, 56, 41, 0.55);
+  border-left: 3px solid var(--accent-red);
+}
+
+.combat-target-hud.windup {
+  border-color: #ff9c2a;
+  box-shadow: 0 0 16px rgba(255, 110, 24, 0.45);
+}
+
+.ct-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.ct-state {
+  color: var(--accent-amber);
+}
+
+.ct-state.danger {
+  color: #ff6b4a;
+}
+
+.ct-state.stunned {
+  color: var(--accent-green);
+}
+
+.ct-bar-track {
+  width: 100%;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.14);
+  margin-bottom: 5px;
+}
+
+.ct-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #d93829, #f07b32);
+  transition: width 0.08s ease-out;
+}
+
+.ct-hint {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #cfd8d3;
+  text-align: center;
+  letter-spacing: 0.03em;
+}
+
+.adrenaline-badge {
+  margin-bottom: 6px;
+  padding: 3px 7px;
+  background: rgba(105, 207, 136, 0.15);
+  border: 1px solid rgba(105, 207, 136, 0.48);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #9df2b8;
+}
+
 /* Fishing Tension Bar */
 .fishing-hud {
   position: absolute;

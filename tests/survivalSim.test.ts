@@ -39,6 +39,7 @@ import {
   dropCarriedLog,
   interactWithHovered,
   performMeleeStrike,
+  performTacticalShove,
   placeBlueprint,
   spawnProjectile,
   spawnStalkerNearPlayer,
@@ -550,5 +551,70 @@ describe('Crafting, Fishing (Rod & Spear), Projectiles & Nocturnal Mutants', () 
     scout.z = 92;
     stepStalkersAndDirector(world, player, 'dusk', 18.5, 0.1, inv);
     expect(scout.behavior).toBe('retreating');
+  });
+
+  it('starts ready to fight and supports wide cleave, [RMB] parry, [Q] shove, counter-strikes, and Adrenaline Second-Wind', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    // 1. Player wakes up immediately armed with Tactical Axe & 3 Second-Wind charges
+    expect(inv.unlockedWeapons.axe).toBe(true);
+    expect(player.equippedWeapon).toBe('axe');
+    expect(player.adrenalineCharges).toBe(3);
+
+    // 2. Charging stalker telegraphs windup (0.62s) instead of instant hit, and [RMB] parry blocks & staggers it!
+    const attacker = spawnStalkerNearPlayer(world, player, 'stalker', 'charging')!;
+    attacker.x = player.x;
+    attacker.z = player.z - 1.7;
+    player.yaw = 0;
+
+    const windEv = stepStalkersAndDirector(world, player, 'night', 22.0, 0.05, inv);
+    expect(windEv.stalkerWindingUp).toBe(true);
+    expect(attacker.behavior).toBe('windup');
+    expect(windEv.playerHitDamage).toBe(0);
+
+    // Raise [RMB] guard -> perfect parry negates 100% damage and knocks stalker into flinching!
+    player.blocking = true;
+    player.blockRaiseTimer = 0.5;
+    const parryEv = stepStalkersAndDirector(world, player, 'night', 22.0, 0.7, inv);
+    expect(parryEv.blockedAttack).toBe(true);
+    expect(player.vitals.health).toBe(100);
+    expect(attacker.behavior).toBe('flinching');
+
+    // 3. [Q] Tactical Shove blasts monsters back and stuns them with zero special tools
+    player.blocking = false;
+    attacker.x = player.x + 1.2; // Off to the side — wide cleave/shove still connects!
+    attacker.z = player.z - 0.5;
+    const shoveRes = performTacticalShove(world, player, inv);
+    expect(shoveRes.hitCount).toBeGreaterThanOrEqual(1);
+    expect(attacker.behavior).toBe('flinching');
+
+    // 4. Bare-hands / starter Axe counter-strike finishes monster & grants +18 HP triumph heal
+    player.vitals.health = 70;
+    attacker.behavior = 'windup';
+    attacker.x = player.x + 1.4;
+    attacker.z = player.z - 1.2;
+    const strike1 = performMeleeStrike(world, player, inv, 'axe');
+    expect(strike1.counterStrike).toBe(true);
+    if (attacker.hp > 0) {
+      performMeleeStrike(world, player, inv, 'hands');
+    }
+    expect(attacker.behavior).toBe('dead');
+    expect(player.vitals.health).toBe(88);
+
+    // 5. Lethal monster hit automatically triggers Adrenaline Second-Wind instead of Game Over!
+    const brute = spawnStalkerNearPlayer(world, player, 'pale_brute', 'windup')!;
+    brute.x = player.x;
+    brute.z = player.z - 1.5;
+    brute.stateTimer = 0.02;
+    player.vitals.armor = 0;
+    player.vitals.health = 5;
+
+    const rescueEv = stepStalkersAndDirector(world, player, 'night', 23.0, 0.1, inv);
+    expect(rescueEv.triggeredSecondWind).toBe(true);
+    expect(player.vitals.health).toBe(55);
+    expect(player.adrenalineCharges).toBe(2);
+    expect(brute.behavior).toBe('flinching');
   });
 });

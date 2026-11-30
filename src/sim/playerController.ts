@@ -170,8 +170,10 @@ export function respawnPlayerAtCheckpoint(player: PlayerState): void {
   player.vy = 0;
   player.vz = 0;
   player.vitals.health = 75;
+  player.vitals.armor = Math.max(25, player.vitals.armor);
   player.vitals.hunger = Math.max(50, player.vitals.hunger);
   player.vitals.hydration = Math.max(55, player.vitals.hydration);
   player.vitals.warmth = 80;
   player.vitals.stamina = 100;
+  player.adrenalineCharges = Math.max(2, player.adrenalineCharges);
 }

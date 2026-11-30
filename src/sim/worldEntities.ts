@@ -95,12 +95,19 @@ export function createIslandWorldState(seed = 409): WorldSimState {
     contents: DroppedItem['luggageContents'];
   }> = [
     {
-      // Directly ahead of player wakeup point so Tactical Axe is impossible to miss
+      // Directly ahead of player wakeup point — grants Spear + Kevlar Vest + Medkit (& ensures Axe)
       dx: PLAYER_CRASH_SPAWN.x - CRASH_SITE.x + 2.2,
       dz: PLAYER_CRASH_SPAWN.z - CRASH_SITE.z - 4.1,
       yaw: 0.45,
-      label: 'Emergency Pelican Case [Tactical Axe + Rope]',
-      contents: { unlockAxe: true, rope: 2, cloth: 1 },
+      label: 'Emergency Pelican Case [Spear + Kevlar Armor + Medkit]',
+      contents: {
+        unlockAxe: true,
+        unlockSpear: true,
+        bonusArmor: 25,
+        medkit: 1,
+        rope: 2,
+        cloth: 2,
+      },
     },
     {
       dx: -7.5,
@@ -369,7 +376,26 @@ export function createIslandWorldState(seed = 409): WorldSimState {
     structures: [],
     fish,
     wildlife,
-    stalkers: [],
+    stalkers: [
+      {
+        id: nextEntityId++,
+        kind: 'stalker',
+        x: -24,
+        y: getTerrainHeight(-24, 84),
+        z: 84,
+        vx: 0,
+        vz: 0,
+        yaw: 0.5,
+        hp: 85,
+        maxHp: 85,
+        behavior: 'stalking_treeline',
+        stateTimer: 12.0,
+        attackCooldown: 0,
+        burnTimer: 0,
+        hitFlash: 0,
+        animPhase: 0,
+      },
+    ],
     projectiles: [],
     fishing: createInitialFishingState(),
     nightWaveIndex: 0,
@@ -921,9 +947,25 @@ export function interactWithHovered(
       unlockedAxe = true;
       parts.push('TACTICAL SURVIVAL AXE');
     }
+    if (c.unlockSpear) {
+      inv.unlockedWeapons.spear = true;
+      parts.push('HUNTING SPEAR [2]');
+    }
+    if (c.bonusArmor && c.bonusArmor > 0) {
+      player.vitals.armor = clamp(player.vitals.armor + c.bonusArmor, 0, 100);
+      parts.push(`+${c.bonusArmor} KEVLAR ARMOR`);
+    }
     for (const [k, v] of Object.entries(c)) {
-      if (k === 'unlockAxe' || typeof v !== 'number' || v <= 0) continue;
-      const resId = k as keyof Omit<typeof c, 'unlockAxe'>;
+      if (
+        k === 'unlockAxe' ||
+        k === 'unlockSpear' ||
+        k === 'bonusArmor' ||
+        typeof v !== 'number' ||
+        v <= 0
+      ) {
+        continue;
+      }
+      const resId = k as keyof Omit<typeof c, 'unlockAxe' | 'unlockSpear' | 'bonusArmor'>;
       addResource(inv, resId, v);
       parts.push(`${v}x ${resId.replace('_', ' ')}`);
     }
@@ -1176,6 +1218,7 @@ export function spawnProjectile(
 export interface CombatEvents {
   hitmarker: boolean;
   headshot: boolean;
+  counterStrike?: boolean;
   caughtFishBySpear: boolean;
   retrievedSpearFromWater?: boolean;
   huntedMeatCount: number;
@@ -1354,7 +1397,8 @@ function dropProjectilePickup(world: WorldSimState, p: ProjectileEntity): void {
 }
 
 /**
- * Melee swing / thrust with Axe, Spear, or Pitch Torch against Stalkers, Wildlife & shallow Fish.
+ * Melee swing / thrust with Axe, Spear, Pitch Torch, or Bare Hands against Stalkers, Wildlife & shallow Fish.
+ * Includes wide-arc forgiving cleave, close-range melee step-in magnetism, windup counter-crits, and triumph heal!
  */
 export function performMeleeStrike(
   world: WorldSimState,
@@ -1365,19 +1409,48 @@ export function performMeleeStrike(
   const events: CombatEvents = {
     hitmarker: false,
     headshot: false,
+    counterStrike: false,
     caughtFishBySpear: false,
     huntedMeatCount: 0,
     killedStalkerCount: 0,
   };
 
-  const reach = weapon === 'spear' ? 3.5 : weapon === 'axe' ? 2.75 : 2.35;
+  const reach =
+    weapon === 'spear' ? 4.25 : weapon === 'axe' ? 3.65 : weapon === 'torch' ? 3.25 : 2.95;
   const baseDamage =
-    weapon === 'axe' ? 38 : weapon === 'spear' ? 32 : weapon === 'torch' ? 18 : 11;
+    weapon === 'axe' ? 48 : weapon === 'spear' ? 44 : weapon === 'torch' ? 28 : 30;
 
   const lookX = Math.sin(player.yaw);
   const lookZ = -Math.cos(player.yaw);
 
-  // 1. Spear-fishing melee jab in shallow surf!
+  // Subtle close-range melee lunge / magnetism toward nearest stalker in front of player
+  let lungeTarget: StalkerEntity | null = null;
+  let lungeDist = reach + 0.75;
+  for (const st of world.stalkers) {
+    if (st.behavior === 'dead') continue;
+    const dx = st.x - player.x;
+    const dz = st.z - player.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 1.9 || d > lungeDist) continue;
+    const dot = (dx * lookX + dz * lookZ) / d;
+    if (dot > 0.35) {
+      lungeTarget = st;
+      lungeDist = d;
+    }
+  }
+  if (lungeTarget) {
+    const stepAmt = Math.min(0.45, lungeDist - 1.65);
+    const nx = player.x + lookX * stepAmt;
+    const nz = player.z + lookZ * stepAmt;
+    const nh = getTerrainHeight(nx, nz);
+    if (nh > WATER_LEVEL - 1.0) {
+      player.x = nx;
+      player.z = nz;
+      player.y = Math.max(player.y, nh + (player.crouching ? 1.12 : 1.72));
+    }
+  }
+
+  // 1. Spear-fishing / Axe-fishing melee jab in shallow surf!
   if (weapon === 'spear' || weapon === 'axe') {
     for (const fish of world.fish) {
       if (!fish.alive) continue;
@@ -1386,7 +1459,7 @@ export function performMeleeStrike(
       const dist = Math.hypot(dx, dz);
       if (dist > reach + 0.5) continue;
       const dot = (dx * lookX + dz * lookZ) / Math.max(0.01, dist);
-      if (dot < 0.52) continue;
+      if (dot < 0.42) continue;
 
       fish.alive = false;
       fish.respawnTimer = 35;
@@ -1397,32 +1470,47 @@ export function performMeleeStrike(
     }
   }
 
-  // 2. Stalkers & Mutants
+  // 2. Stalkers & Mutants (wide forgiving cleave + 360° personal-space protection!)
   for (const st of world.stalkers) {
     if (st.behavior === 'dead') continue;
     const dx = st.x - player.x;
     const dz = st.z - player.z;
     const dist = Math.hypot(dx, dz);
     if (dist > reach) continue;
-    const dot = dist < 0.7 ? 1 : (dx * lookX + dz * lookZ) / dist;
-    if (dot < 0.4) continue;
+    const dot = dist < 1.65 ? 1 : (dx * lookX + dz * lookZ) / dist;
+    if (dot < -0.15) continue;
 
-    st.hp -= baseDamage;
+    // Counter-Strike bonus if interrupting a winding-up or point-blank charging stalker!
+    const isCounter = st.behavior === 'windup' || (st.behavior === 'charging' && dist < 2.5);
+    const finalDamage = Math.round(baseDamage * (isCounter ? 1.5 : 1.0));
+
+    st.hp -= finalDamage;
     st.hitFlash = 1.0;
     events.hitmarker = true;
+    if (isCounter) {
+      events.counterStrike = true;
+      events.headshot = true;
+    }
 
-    // Knockback impulse
-    const invDist = 1 / Math.max(0.1, dist);
-    st.x += dx * invDist * 0.9;
-    st.z += dz * invDist * 0.9;
+    // Heavy stagger & safe knockback impulse
+    const pushDirX = dist > 0.08 ? dx / dist : lookX;
+    const pushDirZ = dist > 0.08 ? dz / dist : lookZ;
+    const nx = st.x + pushDirX * 1.55;
+    const nz = st.z + pushDirZ * 1.55;
+    if (getTerrainHeight(nx, nz) > WATER_LEVEL - 0.5) {
+      st.x = nx;
+      st.z = nz;
+      st.y = getTerrainHeight(st.x, st.z);
+    }
 
     if (weapon === 'torch') {
-      st.burnTimer = 4.5;
+      st.burnTimer = 5.0;
       st.behavior = 'burning';
-      st.stateTimer = 2.2;
+      st.stateTimer = 2.4;
     } else if (st.hp > 0) {
       st.behavior = 'flinching';
-      st.stateTimer = 0.45;
+      st.stateTimer = isCounter ? 1.35 : 0.95;
+      st.attackCooldown = Math.max(st.attackCooldown, 1.1);
     }
 
     if (st.hp <= 0) {
@@ -1430,6 +1518,9 @@ export function performMeleeStrike(
       st.stateTimer = 8.0;
       addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
       events.killedStalkerCount++;
+      // Combat Triumph Surge: reward fighting back with instant HP & Stamina recovery!
+      player.vitals.health = clamp(player.vitals.health + 18, 0, 100);
+      player.vitals.stamina = clamp(player.vitals.stamina + 35, 0, 100);
     }
   }
 
@@ -1440,8 +1531,8 @@ export function performMeleeStrike(
     const dz = w.z - player.z;
     const dist = Math.hypot(dx, dz);
     if (dist > reach) continue;
-    const dot = dist < 0.7 ? 1 : (dx * lookX + dz * lookZ) / dist;
-    if (dot < 0.45) continue;
+    const dot = dist < 1.1 ? 1 : (dx * lookX + dz * lookZ) / dist;
+    if (dot < 0.25) continue;
 
     w.hp -= baseDamage;
     w.hitFlash = 1.0;
@@ -1461,6 +1552,98 @@ export function performMeleeStrike(
   }
 
   return events;
+}
+
+/**
+ * Zero-skill Quick Shove / Kick ([Q] or [RMB+LMB]): blasts nearby monsters back, stuns them, and cancels attacks!
+ */
+export function performTacticalShove(
+  world: WorldSimState,
+  player: PlayerState,
+  inv?: InventoryState
+): { hitCount: number; killedCount: number } {
+  if (player.shoveCooldown > 0) return { hitCount: 0, killedCount: 0 };
+  player.shoveCooldown = 1.05;
+
+  const lookX = Math.sin(player.yaw);
+  const lookZ = -Math.cos(player.yaw);
+  let hitCount = 0;
+  let killedCount = 0;
+
+  for (const st of world.stalkers) {
+    if (st.behavior === 'dead') continue;
+    const dx = st.x - player.x;
+    const dz = st.z - player.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 3.95) continue;
+    const dot = dist < 2.2 ? 1 : (dx * lookX + dz * lookZ) / dist;
+    if (dot < -0.3) continue;
+
+    hitCount++;
+    st.hp -= 20;
+    st.hitFlash = 1.0;
+
+    const px = dist > 0.08 ? dx / dist : lookX;
+    const pz = dist > 0.08 ? dz / dist : lookZ;
+    const nx = st.x + px * 2.85;
+    const nz = st.z + pz * 2.85;
+    if (getTerrainHeight(nx, nz) > WATER_LEVEL - 0.5) {
+      st.x = nx;
+      st.z = nz;
+      st.y = getTerrainHeight(st.x, st.z);
+    }
+
+    if (player.equippedWeapon === 'torch') {
+      st.burnTimer = 4.5;
+      st.behavior = 'burning';
+      st.stateTimer = 2.2;
+    } else if (st.hp > 0) {
+      st.behavior = 'flinching';
+      st.stateTimer = 1.45;
+      st.attackCooldown = 1.4;
+    }
+
+    if (st.hp <= 0) {
+      st.behavior = 'dead';
+      st.stateTimer = 8.0;
+      killedCount++;
+      if (inv) addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
+      player.vitals.health = clamp(player.vitals.health + 18, 0, 100);
+      player.vitals.stamina = clamp(player.vitals.stamina + 35, 0, 100);
+    }
+  }
+
+  return { hitCount, killedCount };
+}
+
+/**
+ * Finds the most relevant nearby live Stalker/Brute for HUD Target Health Bar & Combat Prompts.
+ */
+export function findClosestCombatTarget(
+  world: WorldSimState,
+  player: PlayerState,
+  maxDist = 26.0
+): { stalker: StalkerEntity; dist: number; inFront: boolean } | null {
+  const lookX = Math.sin(player.yaw);
+  const lookZ = -Math.cos(player.yaw);
+  let best: { stalker: StalkerEntity; dist: number; inFront: boolean } | null = null;
+  let bestScore = 999;
+
+  for (const st of world.stalkers) {
+    if (st.behavior === 'dead') continue;
+    const dx = st.x - player.x;
+    const dz = st.z - player.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > maxDist) continue;
+    const dot = dist < 0.5 ? 1 : (dx * lookX + dz * lookZ) / dist;
+    const score = dist - dot * 5.0;
+    if (score < bestScore) {
+      bestScore = score;
+      best = { stalker: st, dist, inFront: dot > 0.25 };
+    }
+  }
+
+  return best;
 }
 
 // ============================================================================
@@ -1570,6 +1753,9 @@ export function spawnStalkerNearPlayer(
 
 export interface StalkerStepEvents {
   playerHitDamage: number;
+  blockedAttack: boolean;
+  triggeredSecondWind: boolean;
+  stalkerWindingUp: boolean;
   stalkerImpaledOnStakes: boolean;
   killedStalkerCount: number;
   newScoutSpawned: boolean;
@@ -1586,11 +1772,26 @@ export function stepStalkersAndDirector(
 ): StalkerStepEvents {
   const events: StalkerStepEvents = {
     playerHitDamage: 0,
+    blockedAttack: false,
+    triggeredSecondWind: false,
+    stalkerWindingUp: false,
     stalkerImpaledOnStakes: false,
     killedStalkerCount: 0,
     newScoutSpawned: false,
     newNightWaveSpawned: false,
   };
+
+  // Cooldowns & passive Adrenaline Second-Wind recharge
+  const inParryWindow = player.blockRaiseTimer > 0;
+  if (player.shoveCooldown > 0) player.shoveCooldown = Math.max(0, player.shoveCooldown - dt);
+  if (player.blockRaiseTimer > 0) player.blockRaiseTimer = Math.max(0, player.blockRaiseTimer - dt);
+  if (player.adrenalineCharges < 3) {
+    player.adrenalineRechargeTimer += dt;
+    if (player.adrenalineRechargeTimer >= 48.0) {
+      player.adrenalineRechargeTimer = 0;
+      player.adrenalineCharges += 1;
+    }
+  }
 
   // Prune expired dead bodies
   world.stalkers = world.stalkers.filter(
@@ -1599,16 +1800,16 @@ export function stepStalkersAndDirector(
 
   const livingStalkers = world.stalkers.filter((s) => s.behavior !== 'dead');
 
-  // Wave & Scout Director
+  // Wave & Scout Director (capped at max 3 active stalkers so combat stays fair & hero-paced)
   world.waveSpawnCooldown -= dt;
   if (timePhase === 'dusk' && world.waveSpawnCooldown <= 0 && livingStalkers.length < 2) {
     if (spawnStalkerNearPlayer(world, player, 'stalker', 'stalking_treeline')) {
       events.newScoutSpawned = true;
-      world.waveSpawnCooldown = 14.0;
+      world.waveSpawnCooldown = 15.0;
     }
-  } else if (timePhase === 'night' && world.waveSpawnCooldown <= 0 && livingStalkers.length < 4) {
+  } else if (timePhase === 'night' && world.waveSpawnCooldown <= 0 && livingStalkers.length < 3) {
     world.nightWaveIndex += 1;
-    const packCount = Math.min(3, 1 + Math.floor(world.nightWaveIndex / 2));
+    const packCount = Math.min(2, 1 + Math.floor(world.nightWaveIndex / 2));
     for (let i = 0; i < packCount; i++) {
       const kind: StalkerKind =
         world.nightWaveIndex >= 2 && i === 0 && (hours >= 22.5 || hours < 4.8)
@@ -1617,12 +1818,17 @@ export function stepStalkersAndDirector(
       spawnStalkerNearPlayer(world, player, kind, i === 0 ? 'charging' : 'circling');
     }
     events.newNightWaveSpawned = true;
-    world.waveSpawnCooldown = 22.0;
-  } else if (timePhase === 'dawn' || timePhase === 'afternoon') {
+    world.waveSpawnCooldown = 24.0;
+  } else if (timePhase === 'dawn') {
     for (const st of livingStalkers) {
       st.behavior = 'retreating';
     }
   }
+
+  // Action-movie slot pacing: limit simultaneous active chargers/windups to 2
+  let activeAttackers = world.stalkers.filter(
+    (s) => s.behavior === 'charging' || s.behavior === 'windup'
+  ).length;
 
   // Individual Stalker AI + Defensive Stakes & Perimeter Fire Collision
   for (const st of world.stalkers) {
@@ -1639,12 +1845,14 @@ export function stepStalkersAndDirector(
     // Fire DoT from Pitch Torch / Campfire / Perimeter Torch!
     if (st.burnTimer > 0) {
       st.burnTimer -= dt;
-      st.hp -= 9.5 * dt;
+      st.hp -= 12.0 * dt;
       if (st.hp <= 0) {
         st.behavior = 'dead';
         st.stateTimer = 8.0;
         events.killedStalkerCount++;
         if (inv) addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
+        player.vitals.health = clamp(player.vitals.health + 18, 0, 100);
+        player.vitals.stamina = clamp(player.vitals.stamina + 35, 0, 100);
         continue;
       }
     }
@@ -1657,17 +1865,17 @@ export function stepStalkersAndDirector(
 
     let moveX = 0;
     let moveZ = 0;
-    const baseSpeed = st.kind === 'pale_brute' ? 4.35 : 5.45;
+    const baseSpeed = st.kind === 'pale_brute' ? 4.15 : 5.05;
 
     st.stateTimer -= dt;
 
     if (st.behavior === 'stalking_treeline') {
-      // Dusk scouting: observe player from ~20-34m, strafe behind pines, flee if rushed, spotlighted, or near perimeter torches
+      // Scouting: observe player from ~20-34m; engage if player rushes in to fight (< 11m), flee if spotlighted/near perimeter fire at dusk
       st.yaw = Math.atan2(dirX, -dirZ);
       const tangentX = -dirZ;
       const tangentZ = dirX;
-      moveX = tangentX * Math.sin(st.id * 2.1 + st.animPhase * 0.25) * 2.2;
-      moveZ = tangentZ * Math.sin(st.id * 2.1 + st.animPhase * 0.25) * 2.2;
+      moveX = tangentX * Math.sin(st.id * 2.1 + st.animPhase * 0.25) * 2.0;
+      moveZ = tangentZ * Math.sin(st.id * 2.1 + st.animPhase * 0.25) * 2.0;
 
       const nearPerimeterFire = world.structures.some(
         (s) =>
@@ -1677,9 +1885,17 @@ export function stepStalkersAndDirector(
           Math.hypot(st.x - s.x, st.z - s.z) < 10.5
       );
 
-      if (dist < 14 || (player.flashlightOn && dist < 21) || nearPerimeterFire) {
+      if ((player.flashlightOn && dist < 21) || nearPerimeterFire) {
         st.behavior = 'retreating';
         st.stateTimer = 4.0;
+      } else if (dist < 11.5) {
+        if (timePhase === 'dusk') {
+          st.behavior = 'retreating';
+          st.stateTimer = 4.0;
+        } else {
+          st.behavior = 'charging';
+          st.stateTimer = 4.5;
+        }
       } else if (timePhase === 'night') {
         st.behavior = 'circling';
         st.stateTimer = 3.0;
@@ -1687,36 +1903,93 @@ export function stepStalkersAndDirector(
     } else if (st.behavior === 'circling') {
       st.yaw = Math.atan2(dirX, -dirZ);
       const side = st.id % 2 === 0 ? 1 : -1;
-      const desiredDist = 9.5;
+      const desiredDist = 9.0;
       const radialPush = clamp((dist - desiredDist) * 0.45, -1, 1);
-      moveX = (-dirZ * side * 0.8 + dirX * radialPush) * baseSpeed * 0.78;
-      moveZ = (dirX * side * 0.8 + dirZ * radialPush) * baseSpeed * 0.78;
+      moveX = (-dirZ * side * 0.8 + dirX * radialPush) * baseSpeed * 0.75;
+      moveZ = (dirX * side * 0.8 + dirZ * radialPush) * baseSpeed * 0.75;
 
-      if (st.stateTimer <= 0 || dist < 5.5) {
+      if ((st.stateTimer <= 0 || dist < 5.0) && activeAttackers < 2) {
         st.behavior = 'charging';
         st.stateTimer = 4.5;
+        activeAttackers++;
       }
     } else if (st.behavior === 'charging') {
       st.yaw = Math.atan2(dirX, -dirZ);
-      if (dist > 1.75) {
+      if (dist > 1.92) {
         moveX = dirX * baseSpeed;
         moveZ = dirZ * baseSpeed;
       } else if (st.attackCooldown <= 0) {
-        const rawDmg = st.kind === 'pale_brute' ? 24 : 14;
-        events.playerHitDamage += applyPlayerDamage(player, rawDmg);
-        st.attackCooldown = 1.35;
-        st.behavior = 'circling';
-        st.stateTimer = 2.0 + Math.random() * 1.5;
+        // Enter telegraphed 0.62s lunge windup so player can easily slash-counter, block, or shove!
+        st.behavior = 'windup';
+        st.stateTimer = 0.62;
+        events.stalkerWindingUp = true;
+      }
+    } else if (st.behavior === 'windup') {
+      st.yaw = Math.atan2(dirX, -dirZ);
+      moveX = dirX * 0.65;
+      moveZ = dirZ * 0.65;
+      if (st.stateTimer <= 0) {
+        if (dist <= 2.65) {
+          const rawDmg = st.kind === 'pale_brute' ? 16 : 10;
+          if (player.blocking) {
+            // Guard / Timed Parry! Blocks 80%-100% damage and staggers the attacker!
+            const isPerfectParry = inParryWindow;
+            const chipDmg = isPerfectParry ? 0 : rawDmg * 0.2;
+            if (chipDmg > 0) applyPlayerDamage(player, chipDmg);
+            events.blockedAttack = true;
+            st.behavior = 'flinching';
+            st.stateTimer = isPerfectParry ? 1.65 : 1.25;
+            st.hitFlash = 0.85;
+            st.x -= dirX * 1.85;
+            st.z -= dirZ * 1.85;
+          } else {
+            events.playerHitDamage += applyPlayerDamage(player, rawDmg);
+            st.behavior = 'circling';
+            st.stateTimer = 2.4 + Math.random() * 1.4;
+          }
+          st.attackCooldown = 1.85;
+
+          // Automatic Adrenaline Second-Wind if player health hits 0!
+          if (player.vitals.health <= 0 && player.adrenalineCharges > 0) {
+            player.adrenalineCharges -= 1;
+            player.adrenalineRechargeTimer = 0;
+            player.vitals.health = 55;
+            player.vitals.armor = clamp(player.vitals.armor + 15, 0, 100);
+            player.vitals.stamina = 100;
+            events.triggeredSecondWind = true;
+
+            for (const other of world.stalkers) {
+              if (other.behavior === 'dead') continue;
+              const odx = other.x - player.x;
+              const odz = other.z - player.z;
+              const od = Math.hypot(odx, odz);
+              if (od < 5.5) {
+                const px = od > 0.08 ? odx / od : -dirX;
+                const pz = od > 0.08 ? odz / od : -dirZ;
+                other.x += px * 3.5;
+                other.z += pz * 3.5;
+                other.y = getTerrainHeight(other.x, other.z);
+                other.behavior = 'flinching';
+                other.stateTimer = 2.1;
+                other.hitFlash = 1.0;
+              }
+            }
+          }
+        } else {
+          // Player stepped out of reach — monster whiffs!
+          st.behavior = 'circling';
+          st.stateTimer = 1.6;
+          st.attackCooldown = 1.2;
+        }
       }
     } else if (st.behavior === 'flinching') {
-      moveX = -dirX * 2.2;
-      moveZ = -dirZ * 2.2;
+      moveX = -dirX * 1.8;
+      moveZ = -dirZ * 1.8;
       if (st.stateTimer <= 0) {
-        st.behavior = timePhase === 'dusk' ? 'retreating' : 'charging';
-        st.stateTimer = 3.5;
+        st.behavior = timePhase === 'dusk' ? 'retreating' : 'circling';
+        st.stateTimer = 2.2;
       }
     } else if (st.behavior === 'burning') {
-      // Panic sprint away from fire!
       st.yaw = Math.atan2(-dirX, dirZ);
       moveX = -dirX * baseSpeed * 0.95 + Math.sin(st.animPhase * 2) * 1.5;
       moveZ = -dirZ * baseSpeed * 0.95 + Math.cos(st.animPhase * 2) * 1.5;
