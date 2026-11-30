@@ -826,7 +826,7 @@ export class IslandWorldRenderer {
     for (const st of stalkers) {
       let rec = this.stalkerMeshes.get(st.id);
       if (!rec) {
-        rec = createRealisticStalkerMesh(st.kind, this.textures, this.mats);
+        rec = createRealisticStalkerMesh(st.kind, this.textures, this.mats, st.id);
         this.stalkerMeshes.set(st.id, rec);
         this.root.add(rec.group);
       }
@@ -837,35 +837,48 @@ export class IslandWorldRenderer {
 
       if (st.behavior === 'dead') {
         g.rotation.x = -Math.PI * 0.46;
+        g.rotation.z = 0;
         g.position.y = st.y + 0.22;
         rec.fireMesh.visible = false;
         continue;
       }
 
+      const tiltSign = st.id % 2 === 0 ? 1 : -1;
+      rec.headPivot.rotation.z = tiltSign * 0.24 + Math.sin(st.animPhase * 1.4) * 0.09;
+      rec.jawPivot.rotation.x =
+        st.behavior === 'windup'
+          ? 0.68
+          : 0.28 + Math.abs(Math.sin(st.animPhase * 0.85)) * 0.24;
+
       if (st.behavior === 'windup') {
-        // Unmistakable overhead double-claw lunge windup telegraph!
-        g.rotation.x = -0.14;
-        rec.leftArm.rotation.set(-2.35, 0, -0.32);
-        rec.rightArm.rotation.set(-2.35, 0, 0.32);
+        // Unmistakable overhead double-handed zombie lunge/bite windup!
+        g.rotation.x = -0.12;
+        g.rotation.z = 0;
+        rec.leftArm.rotation.set(-2.25, 0, -0.28);
+        rec.rightArm.rotation.set(-2.25, 0, 0.28);
         rec.leftLeg.rotation.x = 0.25;
         rec.rightLeg.rotation.x = -0.25;
         rec.bodyMat.emissive.setHex(0x6e260c);
       } else if (st.behavior === 'flinching') {
         // Staggered / parried reel-back pose!
         g.rotation.x = -0.28;
-        rec.leftArm.rotation.set(-0.3, 0, -0.65);
-        rec.rightArm.rotation.set(-0.3, 0, 0.65);
+        g.rotation.z = tiltSign * -0.14;
+        rec.leftArm.rotation.set(-0.35, 0, -0.65);
+        rec.rightArm.rotation.set(-0.35, 0, 0.65);
         rec.leftLeg.rotation.x = -0.2;
         rec.rightLeg.rotation.x = 0.2;
         rec.bodyMat.emissive.setHex(st.hitFlash > 0.15 ? 0x6e1812 : 0x1f2822);
       } else {
-        g.rotation.x = st.behavior === 'charging' ? 0.26 : 0.11;
-        const swing =
-          Math.sin(st.animPhase) * (st.behavior === 'stalking_treeline' ? 0.26 : 0.88);
-        rec.leftArm.rotation.set(-0.58 + swing, 0, 0);
-        rec.rightArm.rotation.set(-0.58 - swing, 0, 0);
-        rec.leftLeg.rotation.x = -swing * 0.72;
-        rec.rightLeg.rotation.x = swing * 0.72;
+        // Classic creepy zombie outstretched reaching arms + asymmetric dragging shamble!
+        const isCharging = st.behavior === 'charging';
+        g.rotation.x = isCharging ? 0.26 : 0.15;
+        g.rotation.z = Math.sin(st.animPhase * 0.5) * (isCharging ? 0.09 : 0.13);
+        const reachSway = Math.sin(st.animPhase) * (isCharging ? 0.55 : 0.22);
+        rec.leftArm.rotation.set(-1.18 + reachSway, 0, -0.08);
+        rec.rightArm.rotation.set(-1.05 - reachSway * 0.85, 0, 0.08);
+        const limp = Math.sin(st.animPhase) * (st.behavior === 'stalking_treeline' ? 0.32 : 0.78);
+        rec.leftLeg.rotation.x = -limp * 0.65; // Dragging torn leg
+        rec.rightLeg.rotation.x = limp * 0.85;
         rec.bodyMat.emissive.setHex(st.hitFlash > 0.15 ? 0x6e1812 : 0x000000);
       }
 

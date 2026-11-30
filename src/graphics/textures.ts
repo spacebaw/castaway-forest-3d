@@ -21,6 +21,9 @@ export interface ProceduralTextureSet {
   gloveFabric: THREE.Texture;
   gloveNormal: THREE.DataTexture;
   hideFur: THREE.DataTexture;
+  zombieSkin: THREE.DataTexture;
+  zombieSkinNormal: THREE.DataTexture;
+  tatteredCloth: THREE.DataTexture;
   fishScales: THREE.DataTexture;
   softParticle: THREE.Texture;
   terrainDetail: THREE.Texture;
@@ -597,6 +600,81 @@ export function createProceduralTextures(): ProceduralTextureSet {
   }
   const hideFur = makeSrgbDataTexture(furRgba, furSize, furSize, true);
 
+  // Necrotic Decaying Human Zombie Skin + Vein/Lesion Normal Map + Shredded Dirty Clothing
+  const zSize = 256;
+  const zRgba = new Uint8Array(zSize * zSize * 4);
+  const zHeight = new Float32Array(zSize * zSize);
+  for (let y = 0; y < zSize; y++) {
+    const v = y / zSize;
+    for (let x = 0; x < zSize; x++) {
+      const u = x / zSize;
+      const livor = sampleTileableBilinear(nGrid16, 16, u * 2, v * 2);
+      const mottle = sampleTileableBilinear(nGrid64, 64, u * 5, v * 5);
+      const fine = sampleTileableBilinear(nGrid64, 64, u * 13, v * 13);
+
+      // Branching dark necrotic veins (ridge crease in noise)
+      const veinField = Math.abs(sampleTileableBilinear(nGrid64, 64, u * 4 + livor * 0.25, v * 6) - 0.5);
+      const veinMask = clamp(1.0 - veinField * 18.0, 0, 1);
+
+      // Sunken sores / necrotic lesions
+      const soreMask = mottle < 0.19 && fine < 0.42 ? clamp((0.2 - mottle) * 8.0, 0, 1) : 0;
+
+      const idx = y * zSize + x;
+      zHeight[idx] = clamp(0.58 + (fine - 0.5) * 0.28 - veinMask * 0.24 - soreMask * 0.42, 0, 1);
+
+      // Pallid grey-green corpse skin + purple livor mortis bruising + dark veins & crimson-brown sores
+      let r = 108 + (livor - 0.5) * 34 + (mottle - 0.5) * 26;
+      let g = 116 + (mottle - 0.5) * 30 - (livor > 0.6 ? 16 : 0);
+      let b = 100 + (livor - 0.5) * 42;
+
+      // Dark bluish-purple necrotic veins
+      r = r * (1 - veinMask * 0.55) + 34 * veinMask * 0.55;
+      g = g * (1 - veinMask * 0.68) + 24 * veinMask * 0.68;
+      b = b * (1 - veinMask * 0.45) + 48 * veinMask * 0.45;
+
+      // Raw dark-crimson necrotic lesions
+      if (soreMask > 0) {
+        r = r * (1 - soreMask * 0.78) + 88 * soreMask * 0.78;
+        g = g * (1 - soreMask * 0.85) + 20 * soreMask * 0.85;
+        b = b * (1 - soreMask * 0.85) + 18 * soreMask * 0.85;
+      }
+
+      const pIdx = idx * 4;
+      zRgba[pIdx] = Math.round(clamp(r, 18, 185));
+      zRgba[pIdx + 1] = Math.round(clamp(g, 16, 190));
+      zRgba[pIdx + 2] = Math.round(clamp(b, 16, 178));
+      zRgba[pIdx + 3] = 255;
+    }
+  }
+  const zombieSkin = makeSrgbDataTexture(zRgba, zSize, zSize, true);
+  const zombieSkinNormal = heightToNormalTexture(zHeight, zSize, zSize, 3.4, true);
+
+  const clothSize = 128;
+  const clothRgba = new Uint8Array(clothSize * clothSize * 4);
+  for (let y = 0; y < clothSize; y++) {
+    for (let x = 0; x < clothSize; x++) {
+      const u = x / clothSize;
+      const v = y / clothSize;
+      const grime = sampleTileableBilinear(nGrid16, 16, u * 3, v * 3);
+      const stain = sampleTileableBilinear(nGrid64, 64, u * 6, v * 6);
+      const weave = ((x + y) % 3 === 0) ? -10 : 6;
+      const driedBlood = stain < 0.24 && grime > 0.42;
+      const pIdx = (y * clothSize + x) * 4;
+      if (driedBlood) {
+        clothRgba[pIdx] = Math.round(clamp(74 + weave, 25, 120));
+        clothRgba[pIdx + 1] = Math.round(clamp(24 + weave * 0.4, 10, 60));
+        clothRgba[pIdx + 2] = Math.round(clamp(22 + weave * 0.4, 10, 60));
+      } else {
+        const base = 92 + (grime - 0.5) * 48 + weave;
+        clothRgba[pIdx] = Math.round(clamp(base * 0.94, 28, 155));
+        clothRgba[pIdx + 1] = Math.round(clamp(base * 0.98, 30, 160));
+        clothRgba[pIdx + 2] = Math.round(clamp(base * 1.02, 32, 168));
+      }
+      clothRgba[pIdx + 3] = 255;
+    }
+  }
+  const tatteredCloth = makeSrgbDataTexture(clothRgba, clothSize, clothSize, true);
+
   const fishSize = 128;
   const fishRgba = new Uint8Array(fishSize * fishSize * 4);
   for (let y = 0; y < fishSize; y++) {
@@ -665,6 +743,9 @@ export function createProceduralTextures(): ProceduralTextureSet {
     gloveFabric,
     gloveNormal,
     hideFur,
+    zombieSkin,
+    zombieSkinNormal,
+    tatteredCloth,
     fishScales,
     softParticle,
     terrainDetail,

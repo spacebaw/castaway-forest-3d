@@ -34,6 +34,8 @@ export interface CrashWreckageHandle {
 
 export interface StalkerRigHandle {
   group: THREE.Group;
+  headPivot: THREE.Object3D;
+  jawPivot: THREE.Object3D;
   leftArm: THREE.Object3D;
   rightArm: THREE.Object3D;
   leftLeg: THREE.Object3D;
@@ -1227,154 +1229,354 @@ export function createRealisticWildlifeMesh(
 }
 
 /**
- * Builds terrifying, anatomically articulated Nocturnal Forest Stalkers & Bone-Armored Pale Brutes.
+ * Builds decaying, gruesome dead-human Zombies & Bloated Corpse Brutes while keeping bright HDR glowing eyes.
  */
 export function createRealisticStalkerMesh(
   kind: StalkerEntity['kind'],
   textures: ProceduralTextureSet,
-  mats: SharedObjectMaterials
+  mats: SharedObjectMaterials,
+  variantSeed = 1
 ): StalkerRigHandle {
   const g = new THREE.Group();
   const isBrute = kind === 'pale_brute';
-  const scale = isBrute ? 1.34 : 1.0;
+  const scale = isBrute ? 1.28 : 1.0;
+  const tiltSign = variantSeed % 2 === 0 ? 1 : -1;
 
+  // Clammy, necrotic veined corpse flesh
   const bodyMat = new THREE.MeshStandardMaterial({
-    map: textures.hideFur,
-    normalMap: textures.gloveNormal,
-    normalScale: new THREE.Vector2(0.65, 0.65),
-    color: isBrute ? 0x848b87 : 0x626862,
-    roughness: 0.78,
+    map: textures.zombieSkin,
+    normalMap: textures.zombieSkinNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    color: isBrute ? 0x9aa392 : 0x8d9689,
+    roughness: 0.56,
+    metalness: 0.04,
   });
-  const ragMat = new THREE.MeshStandardMaterial({
-    color: 0x26211c,
-    roughness: 0.94,
+
+  // Glistening dark-crimson exposed muscle / necrotic wound cavity
+  const necroticWoundMat = new THREE.MeshStandardMaterial({
+    map: textures.zombieSkin,
+    normalMap: textures.zombieSkinNormal,
+    color: 0x4f1314,
+    roughness: 0.28,
+    metalness: 0.08,
+  });
+
+  // Varied grime-soaked shredded human passenger shirts / jackets & torn trousers
+  const shirtPalette = [0x4c5863, 0x595347, 0x3b453b, 0x5c4747];
+  const shirtColor = isBrute ? 0x2b302c : shirtPalette[Math.abs(variantSeed) % shirtPalette.length];
+  const shirtMat = new THREE.MeshStandardMaterial({
+    map: textures.tatteredCloth,
+    normalMap: textures.gloveNormal,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    color: shirtColor,
+    roughness: 0.9,
     side: THREE.DoubleSide,
   });
-  // High-luminance eye-shine so UnrealBloomPass makes eyes glint eerily in dark pines!
-  const eyeMat = new THREE.MeshBasicMaterial({
-    color: isBrute ? 0xffbe66 : 0xe4f7ff,
+  const pantsMat = new THREE.MeshStandardMaterial({
+    map: textures.tatteredCloth,
+    normalMap: textures.gloveNormal,
+    color: isBrute ? 0x22262b : 0x28323d,
+    roughness: 0.92,
+    side: THREE.DoubleSide,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: 0x161412,
+    roughness: 0.96,
+  });
+  const darkCavityMat = new THREE.MeshBasicMaterial({ color: 0x0b0708 });
+
+  // Signature bright HDR glowing zombie eyes (preserved & enhanced with outer iris halo!)
+  const eyeCoreMat = new THREE.MeshBasicMaterial({
+    color: isBrute ? 0xffbb48 : 0xe4f9ff,
+  });
+  const eyeHaloMat = new THREE.MeshBasicMaterial({
+    color: isBrute ? 0xff6a14 : 0x6ad4ff,
+    transparent: true,
+    opacity: 0.48,
   });
 
-  // 1. Gaunt Ribcage + Spine Vertebrae + Narrow Pelvis + Tattered Loin-Rags
-  const ribcage = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), bodyMat);
-  ribcage.scale.set(0.98, 1.32, 0.72);
-  ribcage.position.set(0, 1.22, -0.02);
-  ribcage.rotation.x = 0.24;
-  ribcage.castShadow = true;
-  g.add(ribcage);
+  // --------------------------------------------------------------------------
+  // 1. Rotting Human Torso, Shredded Shirt/Jacket & Exposed Ribcage Cavity
+  // --------------------------------------------------------------------------
+  const chestCore = new THREE.Mesh(
+    new THREE.CylinderGeometry(isBrute ? 0.25 : 0.2, isBrute ? 0.21 : 0.16, 0.52, 12),
+    bodyMat
+  );
+  chestCore.scale.set(1.18, 1.0, 0.76);
+  chestCore.position.set(0, 1.24, -0.02);
+  chestCore.rotation.x = 0.18;
+  chestCore.castShadow = true;
+  g.add(chestCore);
 
-  const abdomen = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.19, 0.36, 9), bodyMat);
-  abdomen.position.set(0, 0.88, 0.04);
-  abdomen.castShadow = true;
-  g.add(abdomen);
+  // Torn open shirt/jacket shell wrapping shoulders & back (ripped open in front!)
+  const tornShirt = new THREE.Mesh(
+    new THREE.CylinderGeometry(
+      isBrute ? 0.265 : 0.212,
+      isBrute ? 0.23 : 0.18,
+      0.48,
+      12,
+      1,
+      true,
+      0.55,
+      Math.PI * 1.65
+    ),
+    shirtMat
+  );
+  tornShirt.scale.set(1.18, 1.0, 0.78);
+  tornShirt.position.set(0, 1.25, -0.02);
+  tornShirt.rotation.x = 0.18;
+  tornShirt.castShadow = true;
+  g.add(tornShirt);
 
-  // Protruding dorsal spine knobs & rib ridges
-  for (let v = 0; v < 5; v++) {
-    const knob = new THREE.Mesh(new THREE.DodecahedronGeometry(0.036, 0), bodyMat);
-    knob.position.set(0, 1.02 + v * 0.11, 0.16 - v * 0.025);
-    g.add(knob);
+  // Hanging shredded shirt tatters around waist & chest
+  for (let t = 0; t < 5; t++) {
+    const ang = 0.7 + (t / 4) * Math.PI * 1.5;
+    const tatter = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.24), shirtMat);
+    tatter.position.set(Math.sin(ang) * 0.21, 0.97, Math.cos(ang) * 0.15);
+    tatter.rotation.y = ang;
+    tatter.rotation.x = 0.12;
+    g.add(tatter);
   }
+
+  // Glistening sunken necrotic chest/stomach wound + exposed white human ribs & clavicles!
+  const woundPatch = new THREE.Mesh(new THREE.SphereGeometry(0.155, 10, 8), necroticWoundMat);
+  woundPatch.scale.set(0.95, 1.25, 0.45);
+  woundPatch.position.set(0.02, 1.18, -0.13);
+  g.add(woundPatch);
 
   for (let r = 0; r < 4; r++) {
-    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.38), ragMat);
-    const a = (r / 4) * Math.PI * 2 + 0.4;
-    cloth.position.set(Math.cos(a) * 0.18, 0.66, Math.sin(a) * 0.18);
-    cloth.rotation.y = -a + Math.PI * 0.5;
-    g.add(cloth);
-  }
-
-  // 2. Sculpted Gaunt Head + Brow Ridge + Hollow Jaw + Reflective Nocturnal Eyes
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 1.63, -0.14);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), bodyMat);
-  skull.scale.set(0.88, 1.06, 1.08);
-  const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.16), bodyMat);
-  jaw.position.set(0, -0.12, -0.04);
-  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.045, 0.09), bodyMat);
-  brow.position.set(0, 0.05, -0.15);
-  headGroup.add(skull, jaw, brow);
-
-  for (const ex of [-0.062, 0.062]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), eyeMat);
-    eye.position.set(ex, 0.015, -0.175);
-    headGroup.add(eye);
-  }
-
-  // Pale Brute Trophy Skull Helmet / Antler Spikes & Bone Shoulder Pauldrons
-  if (isBrute) {
     for (const sx of [-1, 1]) {
-      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.38, 6), mats.boneMat);
-      horn.position.set(sx * 0.13, 0.22, -0.02);
-      horn.rotation.z = sx * -0.48;
-      horn.rotation.x = -0.22;
-      headGroup.add(horn);
-    }
-  }
-  g.add(headGroup);
-
-  for (const sx of [-1, 1]) {
-    const spikeCount = isBrute ? 3 : 1;
-    for (let k = 0; k < spikeCount; k++) {
-      const spike = new THREE.Mesh(
-        new THREE.ConeGeometry(isBrute ? 0.065 : 0.045, isBrute ? 0.36 : 0.24, 5),
+      const rib = new THREE.Mesh(
+        new THREE.TorusGeometry(0.095 - r * 0.008, 0.011, 5, 8, Math.PI * 0.65),
         mats.boneMat
       );
-      spike.position.set(sx * (0.29 + k * 0.05), 1.46 - k * 0.06, -0.04 + k * 0.06);
-      spike.rotation.z = sx * (-0.58 - k * 0.15);
-      g.add(spike);
+      rib.position.set(sx * 0.045, 1.31 - r * 0.065, -0.11);
+      rib.rotation.x = Math.PI * 0.5 + 0.2;
+      rib.rotation.z = sx > 0 ? -0.4 : Math.PI - 0.65;
+      g.add(rib);
     }
   }
 
-  // 3. Articulated Clawed Arms & Sinewy Legs
-  const buildArm = (side: -1 | 1): THREE.Group => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.32, 1.38, -0.06);
+  // Exposed human collarbones (clavicles) & gaunt neck tendons
+  for (const sx of [-1, 1]) {
+    const clavicle = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.16, 6), mats.boneMat);
+    clavicle.rotation.z = Math.PI * 0.5 - sx * 0.18;
+    clavicle.position.set(sx * 0.09, 1.47, -0.11);
+    g.add(clavicle);
+  }
 
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.052, 0.42, 8), bodyMat);
-    upper.position.set(side * 0.03, -0.18, -0.04);
-    upper.rotation.z = side * -0.12;
+  // Emaciated sunken abdomen + protruding dorsal spine vertebrae
+  const gut = new THREE.Mesh(
+    new THREE.CylinderGeometry(isBrute ? 0.2 : 0.145, isBrute ? 0.21 : 0.165, 0.28, 10),
+    isBrute ? necroticWoundMat : bodyMat
+  );
+  gut.scale.set(1.12, 1.0, 0.78);
+  gut.position.set(0, 0.94, 0.02);
+  g.add(gut);
+
+  for (let v = 0; v < 6; v++) {
+    const vert = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.032, 0.035), mats.boneMat);
+    vert.position.set(0, 1.0 + v * 0.085, 0.13 - v * 0.022);
+    g.add(vert);
+  }
+
+  // Pelvis in mud-caked trousers + leather belt
+  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.17, 0.2, 10), pantsMat);
+  pelvis.scale.set(1.12, 1.0, 0.82);
+  pelvis.position.set(0, 0.78, 0.04);
+  const belt = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.18, 0.04, 10),
+    new THREE.MeshStandardMaterial({ color: 0x1a1512, roughness: 0.7 })
+  );
+  belt.scale.set(1.13, 1.0, 0.83);
+  belt.position.set(0, 0.86, 0.04);
+  g.add(pelvis, belt);
+
+  // Bloated Brute Zombie extra gross details: blister pustules & embedded fuselage shrapnel!
+  if (isBrute) {
+    const pustuleMat = new THREE.MeshStandardMaterial({
+      color: 0xc98a2c,
+      emissive: 0x4a2204,
+      roughness: 0.25,
+    });
+    for (const [px, py, pz, pr] of [
+      [-0.18, 1.44, 0.06, 0.055],
+      [-0.24, 1.36, 0.02, 0.042],
+      [0.19, 1.38, 0.08, 0.048],
+    ] as const) {
+      const boil = new THREE.Mesh(new THREE.SphereGeometry(pr, 8, 8), pustuleMat);
+      boil.position.set(px, py, pz);
+      g.add(boil);
+    }
+    // Jagged aircraft metal shard impaled in shoulder
+    const shrapnel = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.34, 0.12), mats.steelMat);
+    shrapnel.position.set(0.24, 1.54, -0.02);
+    shrapnel.rotation.set(0.25, 0.4, -0.48);
+    g.add(shrapnel);
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. Decayed Human Corpse Head, Sunken Sockets, Glowing Eyes & Hinged Slack Jaw
+  // --------------------------------------------------------------------------
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.075, 0.14, 8), bodyMat);
+  neck.position.set(0, 1.53, -0.08);
+  neck.rotation.x = 0.22;
+  neck.rotation.z = tiltSign * 0.14;
+  g.add(neck);
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 1.62, -0.11);
+  headPivot.rotation.z = tiltSign * 0.22; // Creepy broken-neck tilt!
+
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.145, 14, 12), bodyMat);
+  cranium.scale.set(0.9, 1.06, 1.05);
+  cranium.position.set(0, 0.04, 0);
+  cranium.castShadow = true;
+  headPivot.add(cranium);
+
+  // Gaunt human cheekbones, sunken brow & rotted nasal cavity
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.034, 0.07), bodyMat);
+  brow.position.set(0, 0.055, -0.115);
+  const cheekbones = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.042, 0.08), bodyMat);
+  cheekbones.position.set(0, -0.015, -0.105);
+  const noseHole = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.04, 3), darkCavityMat);
+  noseHole.position.set(0, -0.008, -0.145);
+  const upperTeeth = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.022, 0.03), mats.boneMat);
+  upperTeeth.position.set(0, -0.052, -0.128);
+  headPivot.add(brow, cheekbones, noseHole, upperTeeth);
+
+  // Patchy stringy corpse hair strands on scalp
+  for (let h = 0; h < 6; h++) {
+    const ha = -2.2 + h * 0.85;
+    const strand = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.018, 0.16, 5), hairMat);
+    strand.position.set(Math.sin(ha) * 0.12, 0.11, Math.cos(ha) * 0.11 + 0.03);
+    strand.rotation.z = -Math.sin(ha) * 0.55;
+    strand.rotation.x = Math.cos(ha) * 0.45;
+    headPivot.add(strand);
+  }
+
+  // Deep dark eye sockets + BRIGHT GLOWING ZOMBIE EYES!
+  for (const ex of [-0.048, 0.048]) {
+    const socket = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), darkCavityMat);
+    socket.position.set(ex, 0.024, -0.122);
+    const eyeCore = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), eyeCoreMat);
+    eyeCore.position.set(ex, 0.024, -0.138);
+    const eyeHalo = new THREE.Mesh(new THREE.SphereGeometry(0.031, 8, 8), eyeHaloMat);
+    eyeHalo.position.set(ex, 0.024, -0.136);
+    headPivot.add(socket, eyeHalo, eyeCore);
+  }
+
+  // Hinged Slack Lower Jaw with Dark Throat Cavity & Crooked Lower Teeth
+  const jawPivot = new THREE.Group();
+  jawPivot.position.set(0, -0.045, -0.05);
+  const jawBone = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.065, 0.12), bodyMat);
+  jawBone.position.set(0, -0.038, -0.045);
+  const mouthCavity = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.045, 0.08), necroticWoundMat);
+  mouthCavity.position.set(0, -0.015, -0.045);
+  const lowerTeeth = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.02, 0.025), mats.boneMat);
+  lowerTeeth.position.set(0, 0.002, -0.088);
+  jawPivot.add(jawBone, mouthCavity, lowerTeeth);
+  jawPivot.rotation.x = 0.34; // Hanging slack open!
+  headPivot.add(jawPivot);
+
+  g.add(headPivot);
+
+  // --------------------------------------------------------------------------
+  // 3. Dead-Human Reaching Arms (Tattered Sleeves + Gnarled Human Zombie Hands)
+  // --------------------------------------------------------------------------
+  const buildZombieArm = (side: -1 | 1): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.27, 1.41, -0.04);
+
+    // Torn shirt shoulder sleeve
+    const sleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.062, 0.22, 8, 1, true),
+      shirtMat
+    );
+    sleeve.position.set(side * 0.02, -0.09, -0.01);
+    sleeve.rotation.z = side * -0.1;
+
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.045, 0.36, 8), bodyMat);
+    upper.position.set(side * 0.02, -0.16, -0.02);
+    upper.rotation.z = side * -0.1;
     upper.castShadow = true;
 
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.038, 0.46, 8), bodyMat);
-    forearm.position.set(side * 0.05, -0.54, -0.16);
-    forearm.rotation.x = 0.45;
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.034, 0.38, 8), bodyMat);
+    forearm.position.set(side * 0.035, -0.47, -0.11);
+    forearm.rotation.x = 0.36;
     forearm.castShadow = true;
 
-    // 3 Long Curved Bone/Keratin Claws
-    for (let c = -1; c <= 1; c++) {
-      const claw = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.16, 5), mats.boneMat);
-      claw.position.set(side * 0.05 + c * 0.025, -0.78, -0.28);
-      claw.rotation.x = 2.55;
-      pivot.add(claw);
+    // Gnarled reaching human corpse hand (palm + thumb + 4 crooked necrotic fingers)
+    const handGroup = new THREE.Group();
+    handGroup.position.set(side * 0.04, -0.66, -0.18);
+    handGroup.rotation.x = 0.35;
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.072, 0.024), bodyMat);
+    handGroup.add(palm);
+
+    const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.055, 5), bodyMat);
+    thumb.position.set(side * -0.038, -0.015, -0.015);
+    thumb.rotation.z = side * 0.55;
+    handGroup.add(thumb);
+
+    for (let f = 0; f < 4; f++) {
+      const fx = -0.024 + f * 0.016;
+      const finger = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0085, 0.072, 5), bodyMat);
+      finger.position.set(fx, -0.062, -0.018);
+      finger.rotation.x = 0.48 + (f % 2) * 0.14;
+      handGroup.add(finger);
     }
 
-    pivot.add(upper, forearm);
+    pivot.add(sleeve, upper, forearm, handGroup);
     return pivot;
   };
 
-  const leftArm = buildArm(-1);
-  const rightArm = buildArm(1);
+  const leftArm = buildZombieArm(-1);
+  const rightArm = buildZombieArm(1);
 
-  const buildLeg = (side: -1 | 1): THREE.Group => {
+  // --------------------------------------------------------------------------
+  // 4. Asymmetric Torn-Trouser Zombie Legs (One Torn Knee + Exposed Shin Bone + Single Shoe)
+  // --------------------------------------------------------------------------
+  const buildZombieLeg = (side: -1 | 1): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 0.16, 0.76, 0.04);
+    pivot.position.set(side * 0.135, 0.74, 0.04);
 
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.062, 0.44, 8), bodyMat);
-    thigh.position.set(0, -0.2, -0.04);
-    thigh.rotation.x = 0.22;
+    // Upper trouser thigh
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.066, 0.4, 9), pantsMat);
+    thigh.position.set(0, -0.18, -0.02);
+    thigh.rotation.x = 0.14;
     thigh.castShadow = true;
+    pivot.add(thigh);
 
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.042, 0.44, 8), bodyMat);
-    shin.position.set(0, -0.56, 0.02);
-    shin.rotation.x = -0.18;
-    shin.castShadow = true;
+    if (side === -1) {
+      // Left leg: pant ripped at knee -> decayed bare zombie shin + exposed white tibia bone!
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.038, 0.4, 8), bodyMat);
+      shin.position.set(0, -0.52, 0.02);
+      shin.rotation.x = -0.12;
+      shin.castShadow = true;
+      const tibia = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.014, 0.18, 6), mats.boneMat);
+      tibia.position.set(0, -0.5, -0.032);
+      const bareFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.045, 0.17), bodyMat);
+      bareFoot.position.set(0, -0.72, -0.03);
+      pivot.add(shin, tibia, bareFoot);
+    } else {
+      // Right leg: muddy torn pant cuff + dark scuffed passenger shoe
+      const pantShin = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.056, 0.38, 8), pantsMat);
+      pantShin.position.set(0, -0.51, 0.01);
+      pantShin.rotation.x = -0.1;
+      pantShin.castShadow = true;
+      const shoe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.092, 0.06, 0.19),
+        new THREE.MeshStandardMaterial({ color: 0x191817, roughness: 0.85 })
+      );
+      shoe.position.set(0, -0.71, -0.035);
+      pivot.add(pantShin, shoe);
+    }
 
-    pivot.add(thigh, shin);
     return pivot;
   };
 
-  const leftLeg = buildLeg(-1);
-  const rightLeg = buildLeg(1);
+  const leftLeg = buildZombieLeg(-1);
+  const rightLeg = buildZombieLeg(1);
 
   const fireMesh = new THREE.Mesh(
     new THREE.ConeGeometry(0.46, 1.42, 8),
@@ -1386,5 +1588,15 @@ export function createRealisticStalkerMesh(
   g.add(leftArm, rightArm, leftLeg, rightLeg, fireMesh);
   g.scale.setScalar(scale);
 
-  return { group: g, leftArm, rightArm, leftLeg, rightLeg, fireMesh, bodyMat };
+  return {
+    group: g,
+    headPivot,
+    jawPivot,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    fireMesh,
+    bodyMat,
+  };
 }

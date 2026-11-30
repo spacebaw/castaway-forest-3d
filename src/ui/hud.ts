@@ -333,7 +333,7 @@ export class TacticalHud {
       this.combatTargetHud.classList.remove('hidden');
       this.combatTargetHud.classList.toggle('windup', st.behavior === 'windup');
       this.ctName.textContent =
-        st.kind === 'pale_brute' ? 'PALE BRUTE' : 'FOREST STALKER';
+        st.kind === 'pale_brute' ? 'BLOATED CORPSE BRUTE' : 'RISEN ZOMBIE';
       const pct = Math.max(0, Math.min(100, Math.round((st.hp / st.maxHp) * 100)));
       this.ctBarFill.style.width = `${pct}%`;
 
