@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CASTAWAY: DARK PINES — 3D Tactical Survival</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="game-container">
+      <canvas id="webgl-canvas"></canvas>
+
+      <!-- Blood / Low-HP / Cold / Crash Blackout Overlays -->
+      <div id="damage-vignette"></div>
+      <div id="blackout-overlay"></div>
+
+      <!-- Title / Pre-Flight Briefing Screen -->
+      <div id="title-screen" class="modal-backdrop active">
+        <div class="title-panel">
+          <div class="eyebrow">FLIGHT 409 // NORTH ATLANTIC SUPERCELL // UNCHARTED ARCHIPELAGO</div>
+          <h1>CASTAWAY: <span>DARK PINES</span></h1>
+          <p class="lead">
+            First-person 3D tactical survival. Fight the yoke out of dusk Manhattan into a violent ocean lightning storm, survive the wreck on a rugged forested island, fell timber to snap-build fortifications, hunt and fish the 360° coastline, and hold your perimeter when something pale watches from the treeline at dusk.
+          </p>
+
+          <div class="title-actions">
+            <button id="btn-start-flight" class="btn-primary">
+              BOARD FLIGHT 409 (PLAY 3D CRASH INTRO)
+            </button>
+            <button id="btn-skip-to-beach" class="btn-secondary">
+              DEPLOY DIRECTLY TO CRASH BEACH
+            </button>
+          </div>
+
+          <div class="controls-grid">
+            <div><kbd>W A S D</kbd> Move / Pilot Yoke</div>
+            <div><kbd>MOUSE</kbd> 360° Aim &amp; Look</div>
+            <div><kbd>LMB</kbd> Chop / Strike / Cast / Shoot</div>
+            <div><kbd>RMB</kbd> Draw Bow / Aim Spear Throw</div>
+            <div><kbd>E</kbd> Loot / Snap-Build / Cook</div>
+            <div><kbd>B</kbd> Snap-Build Blueprints (<kbd>R</kbd> Rotate)</div>
+            <div><kbd>TAB</kbd> Tactical Pack &amp; Crafting</div>
+            <div><kbd>1–5</kbd> Axe • Spear • Bow • Rod • Torch</div>
+            <div><kbd>L</kbd> Tactical Flashlight</div>
+            <div><kbd>M</kbd> Zoom Handheld GPS</div>
+            <div><kbd>F</kbd> Eat Cooked Food / Medkit</div>
+            <div><kbd>SHIFT</kbd> Sprint • <kbd>CTRL</kbd> Stealth Crouch</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Cockpit Flight Intro Telemetry Overlay -->
+      <div id="flight-hud" class="hidden">
+        <div class="flight-top-bar">
+          <div id="flight-banner" class="flight-banner">DEPARTING NYC // JFK CHARTER 409</div>
+          <button id="btn-skip-intro" class="btn-small">SKIP TO CRASH [TAB]</button>
+        </div>
+        <div id="flight-subprompt" class="flight-subprompt">
+          STEER YOKE [W/A/S/D or MOUSE] TO FIGHT TURBULENCE
+        </div>
+      </div>
+
+      <!-- Survival Main HUD -->
+      <div id="survival-hud" class="hidden">
+        <!-- Top-Left Objectives & Threat Status -->
+        <div class="objectives-panel">
+          <div class="panel-header">
+            <span id="hud-day-phase">DAY 1 • AFTERNOON</span>
+            <span id="hud-clock">15:30</span>
+          </div>
+          <ul id="objectives-list" class="objectives-list"></ul>
+        </div>
+
+        <!-- Top-Center Toast / Alert Feed -->
+        <div id="toast-banner" class="toast-banner"></div>
+
+        <!-- Center Crosshair, Hitmarker & Fishing Tension -->
+        <div class="center-reticle-wrap">
+          <div id="fishing-hud" class="fishing-hud hidden">
+            <div id="fishing-status" class="fishing-status">REELING</div>
+            <div class="tension-track">
+              <div id="tension-fill" class="tension-fill"></div>
+            </div>
+          </div>
+
+          <div id="crosshair" class="crosshair">
+            <span class="ch-top"></span>
+            <span class="ch-right"></span>
+            <span class="ch-bottom"></span>
+            <span class="ch-left"></span>
+            <span class="ch-dot"></span>
+          </div>
+          <div id="hitmarker" class="hitmarker"></div>
+
+          <div id="interact-prompt" class="interact-prompt hidden"></div>
+        </div>
+
+        <!-- Build Mode Banner (when B is active) -->
+        <div id="build-bar" class="build-bar hidden">
+          <div class="build-title">SNAP-BUILD BLUEPRINT MODE <span class="muted">([LMB] Place Ghost • [R] Rotate • [B] Close)</span></div>
+          <div class="build-slots">
+            <button data-bp="campfire" class="bp-btn active">[Z / 1] Campfire (4 Stone, 4 Stick)</button>
+            <button data-bp="shelter" class="bp-btn">[X / 2] A-Frame Shelter (6 Log, 4 Stick)</button>
+            <button data-bp="stakes" class="bp-btn">[V / 3] Log Stakes (2 Log, 2 Stick)</button>
+            <button data-bp="torch_post" class="bp-btn">[N / 4] Standing Torch (2 Stick, 1 Stone, 1 Cloth)</button>
+          </div>
+        </div>
+
+        <!-- Bottom-Left Vitals & Carried Logs -->
+        <div class="vitals-panel">
+          <div id="shoulder-log-badge" class="log-badge hidden">SHOULDER LOGS: 0/3 [G DROP]</div>
+          <div class="vital-row"><label>HP</label><div class="bar"><div id="bar-hp" class="fill hp"></div></div><span id="val-hp">86</span></div>
+          <div class="vital-row"><label>ARM</label><div class="bar"><div id="bar-armor" class="fill armor"></div></div><span id="val-armor">15</span></div>
+          <div class="vital-row"><label>STM</label><div class="bar"><div id="bar-stamina" class="fill stamina"></div></div><span id="val-stamina">100</span></div>
+          <div class="vital-row"><label>HNG</label><div class="bar"><div id="bar-hunger" class="fill hunger"></div></div><span id="val-hunger">78</span></div>
+          <div class="vital-row"><label>HYD</label><div class="bar"><div id="bar-hydration" class="fill hydration"></div></div><span id="val-hydration">80</span></div>
+          <div class="vital-row"><label>WRM</label><div class="bar"><div id="bar-warmth" class="fill warmth"></div></div><span id="val-warmth">85</span></div>
+        </div>
+
+        <!-- Bottom-Center Weapon & Quick Action Hotbar -->
+        <div class="hotbar">
+          <div class="slot" data-slot="axe"><span class="key">1</span><span class="name">Tac Axe</span></div>
+          <div class="slot" data-slot="spear"><span class="key">2</span><span class="name">Spear</span></div>
+          <div class="slot" data-slot="bow"><span class="key">3</span><span class="name">Bow <em id="hud-arrows">0</em></span></div>
+          <div class="slot" data-slot="rod"><span class="key">4</span><span class="name">Fish Rod</span></div>
+          <div class="slot" data-slot="torch"><span class="key">5</span><span class="name">Torch</span></div>
+          <div class="slot util" id="slot-light"><span class="key">L</span><span class="name">Light</span></div>
+          <div class="slot util" id="slot-eat"><span class="key">F</span><span class="name">Provisions <em id="hud-food">1</em></span></div>
+          <div class="slot util" id="slot-pack"><span class="key">TAB</span><span class="name">Craft Pack</span></div>
+          <div class="slot util" id="slot-build"><span class="key">B</span><span class="name">Build</span></div>
+        </div>
+
+        <!-- Bottom-Right Handheld Tactical GPS Locator (Sons of the Forest Style) -->
+        <div id="gps-device" class="gps-device">
+          <div class="gps-bezel-top">
+            <span>GARMIN-TAC // LOCATOR</span>
+            <span>[M] ZOOM</span>
+          </div>
+          <canvas id="gps-canvas" width="210" height="210"></canvas>
+          <div id="gps-footer" class="gps-bezel-bot">SIG: CRASH BEACON • 360° SURF</div>
+        </div>
+      </div>
+
+      <!-- Tactical Field Pack & Crafting Modal [TAB] -->
+      <div id="crafting-modal" class="modal-backdrop">
+        <div class="crafting-panel">
+          <div class="crafting-header">
+            <h2>TACTICAL SURVIVAL PACK &amp; FIELD CRAFTING</h2>
+            <button id="btn-close-craft" class="btn-small">RESUME [TAB / ESC]</button>
+          </div>
+          <div class="crafting-columns">
+            <div class="inventory-col">
+              <h3>MATERIALS &amp; PROVISIONS</h3>
+              <div id="inventory-grid" class="inventory-grid"></div>
+              <div class="pack-actions">
+                <button id="btn-pack-eat" class="btn-secondary full-width">CONSUME COOKED FOOD / RATION / MEDKIT [F]</button>
+              </div>
+            </div>
+            <div class="recipes-col">
+              <h3>CRAFTING RECIPES</h3>
+              <div id="recipes-list" class="recipes-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- End / Dawn Survived / Respawn Modal -->
+      <div id="end-modal" class="modal-backdrop">
+        <div class="title-panel compact">
+          <div id="end-eyebrow" class="eyebrow">DAWN EXTRACTION</div>
+          <h1 id="end-title">FIRST NIGHT SURVIVED</h1>
+          <p id="end-summary" class="lead"></p>
+          <div class="title-actions">
+            <button id="btn-continue-respawn" class="btn-primary">CONTINUE SURVIVING</button>
+            <button id="btn-restart-full" class="btn-secondary">NEW FLIGHT 409</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

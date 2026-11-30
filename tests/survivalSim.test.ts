@@ -1,0 +1,448 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clampToPlayableWorld,
+  CRASH_SITE,
+  getBiome,
+  getTerrainHeight,
+  getTerrainSlope,
+  isFishableWater,
+  PLAYER_CRASH_SPAWN,
+  WATER_LEVEL,
+  WORLD_LIMIT,
+} from '../src/world/terrain';
+import {
+  createFlightIntroState,
+  FLIGHT_INTRO_DURATION,
+  stepFlightIntro,
+} from '../src/sim/flightIntro';
+import {
+  advanceDayNight,
+  createInitialDayNight,
+  formatMilitaryTime,
+  getTimePhase,
+} from '../src/sim/dayNight';
+import {
+  addResource,
+  applyPlayerDamage,
+  consumeProvision,
+  craftRecipe,
+  createInitialInventory,
+  createInitialPlayerState,
+  MAX_CARRIED_LOGS,
+  stepPlayerVitals,
+} from '../src/sim/inventoryCrafting';
+import {
+  castFishingLine,
+  chopTreeInFront,
+  contributeToStructure,
+  createIslandWorldState,
+  dropCarriedLog,
+  interactWithHovered,
+  performMeleeStrike,
+  placeBlueprint,
+  spawnProjectile,
+  spawnStalkerNearPlayer,
+  stepFishing,
+  stepProjectiles,
+  stepStalkersAndDirector,
+  stepStructures,
+  stepTrees,
+} from '../src/sim/worldEntities';
+import {
+  respawnPlayerAtCheckpoint,
+  stepPlayerMovement,
+} from '../src/sim/playerController';
+
+describe('3D Island Terrain & 360° Coastline', () => {
+  it('places crash site and player wakeup on dry walkable beach above water', () => {
+    const crashH = getTerrainHeight(CRASH_SITE.x, CRASH_SITE.z);
+    const spawnH = getTerrainHeight(PLAYER_CRASH_SPAWN.x, PLAYER_CRASH_SPAWN.z);
+    expect(crashH).toBeGreaterThan(WATER_LEVEL + 0.5);
+    expect(spawnH).toBeGreaterThan(WATER_LEVEL + 0.5);
+    expect(getTerrainSlope(PLAYER_CRASH_SPAWN.x, PLAYER_CRASH_SPAWN.z)).toBeLessThan(0.28);
+  });
+
+  it('provides fishable shallow coastal water across all 8 compass directions', () => {
+    for (let dir = 0; dir < 8; dir++) {
+      const angle = (dir / 8) * Math.PI * 2;
+      let foundFishable = false;
+      for (let r = 65; r <= 190; r += 3) {
+        const x = Math.cos(angle) * r;
+        const z = Math.sin(angle) * r;
+        if (isFishableWater(x, z)) {
+          foundFishable = true;
+          break;
+        }
+      }
+      expect(foundFishable).toBe(true);
+    }
+  });
+
+  it('sculpts distinct pine forest interior, northern rocky ridge, and deep ocean', () => {
+    expect(getBiome(0, 0)).toBe('pine_forest');
+    expect(getTerrainHeight(10, -68)).toBeGreaterThan(17);
+    expect(getBiome(210, 210)).toBe('deep_ocean');
+
+    const clamped = clampToPlayableWorld(500, -500);
+    expect(Math.hypot(clamped.x, clamped.z)).toBeCloseTo(WORLD_LIMIT, 3);
+    expect(clampToPlayableWorld(0, 0)).toEqual({ x: 0, z: 0 });
+  });
+});
+
+describe('Playable 3D NYC -> Thunderstorm -> Island Crash Intro', () => {
+  it('transitions from NYC climbout through engine lightning strike to beach crash', () => {
+    const flight = createFlightIntroState(2026);
+    expect(flight.stage).toBe('nyc_climbout');
+
+    let sawEngineStrike = false;
+    let sawImpact = false;
+
+    for (let t = 0; t < 310; t++) {
+      const ev = stepFlightIntro(flight, 0.1, {
+        rollInput: 0.1,
+        pitchInput: 0.05,
+        suppressFirePressed: flight.engineFire && !flight.fireSuppressed,
+      });
+      if (ev.lightningStruckEngine) sawEngineStrike = true;
+      if (ev.impactedBeach) sawImpact = true;
+    }
+
+    expect(sawEngineStrike).toBe(true);
+    expect(flight.engineFire).toBe(true);
+    expect(flight.fireSuppressed).toBe(true);
+    expect(flight.windshieldCracked).toBe(true);
+    expect(sawImpact).toBe(true);
+    expect(flight.stage).toBe('crashed');
+    expect(flight.elapsed).toBeCloseTo(FLIGHT_INTRO_DURATION, 3);
+  });
+
+  it('clamps extreme pilot inputs safely without NaN values', () => {
+    const flight = createFlightIntroState(99);
+    stepFlightIntro(flight, 0.5, {
+      rollInput: 9999,
+      pitchInput: -9999,
+      suppressFirePressed: false,
+    });
+    expect(Number.isFinite(flight.roll)).toBe(true);
+    expect(Math.abs(flight.roll)).toBeLessThanOrEqual(0.86);
+    expect(Math.abs(flight.lateralOffset)).toBeLessThanOrEqual(36);
+  });
+});
+
+describe('Survival Loop: Looting, Tree Chopping, Logs & Snap-Building', () => {
+  it('allows looting the crash axe Pelican case right ahead of player spawn', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    // Move right next to the first crash case
+    const axeCase = world.drops.find((d) => d.luggageContents?.unlockAxe)!;
+    expect(axeCase).toBeDefined();
+    player.x = axeCase.x;
+    player.z = axeCase.z + 1.5;
+    player.yaw = 0;
+
+    const res = interactWithHovered(world, player, inv);
+    expect(res.ok).toBe(true);
+    expect(inv.unlockedWeapons.axe).toBe(true);
+    expect(player.equippedWeapon).toBe('axe');
+  });
+
+  it('fells chopped trees with hinge physics and spawns physical 3D logs & sticks', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const targetTree = world.trees[0];
+
+    player.x = targetTree.x;
+    player.z = targetTree.z + 2.0;
+    player.yaw = 0; // Facing -Z toward tree
+
+    const initialLogDrops = world.drops.filter((d) => d.kind === 'log').length;
+
+    let felled = false;
+    for (let i = 0; i < 5; i++) {
+      const chop = chopTreeInFront(world, player, 30);
+      expect(chop.hit).toBe(true);
+      if (chop.felled) {
+        felled = true;
+        break;
+      }
+    }
+    expect(felled).toBe(true);
+    expect(targetTree.status).toBe('falling');
+
+    // Step gravity hinge until trunk hits forest floor
+    let crashed = 0;
+    for (let s = 0; s < 40; s++) {
+      crashed += stepTrees(world, 0.05).crashedTreeCount;
+    }
+    expect(crashed).toBe(1);
+    expect(targetTree.status).toBe('stump');
+
+    const afterLogDrops = world.drops.filter((d) => d.kind === 'log').length;
+    expect(afterLogDrops).toBeGreaterThanOrEqual(initialLogDrops + 2);
+  });
+
+  it('enforces MAX_CARRIED_LOGS shoulder cap and supports dropping logs', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    expect(addResource(inv, 'logs', 5)).toBe(MAX_CARRIED_LOGS);
+    expect(inv.logs).toBe(MAX_CARRIED_LOGS);
+    expect(dropCarriedLog(world, player, inv)).toBe(true);
+    expect(inv.logs).toBe(MAX_CARRIED_LOGS - 1);
+  });
+
+  it('snaps logs/sticks/stones into Shelter & Campfire blueprints and cooks fish', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    // Reject deep ocean placement
+    expect(placeBlueprint(world, 'campfire', 200, 200, 0).ok).toBe(false);
+
+    // Place Campfire on crash beach
+    const placed = placeBlueprint(world, 'campfire', 0, 108, 0);
+    expect(placed.ok).toBe(true);
+    const fire = placed.structure!;
+
+    inv.stones = 4;
+    inv.sticks = 4;
+    while (!fire.complete) {
+      const step = contributeToStructure(fire, inv, player);
+      expect(step.changed).toBe(true);
+    }
+    expect(fire.complete).toBe(true);
+    expect(fire.lit).toBe(true);
+
+    // Raw fish cannot be safely eaten directly
+    inv.ration = 0;
+    inv.raw_fish = 1;
+    expect(consumeProvision(inv, player).ok).toBe(false);
+
+    // Place raw fish onto campfire spit, cook for 8s, collect & eat
+    expect(contributeToStructure(fire, inv, player).changed).toBe(true);
+    expect(inv.raw_fish).toBe(0);
+    expect(fire.cooking?.cooked).toBe(false);
+
+    stepStructures(world, 8.0);
+    expect(fire.cooking?.cooked).toBe(true);
+
+    expect(contributeToStructure(fire, inv, player).changed).toBe(true);
+    expect(inv.cooked_fish).toBe(1);
+
+    player.vitals.health = 60;
+    player.vitals.hunger = 40;
+    expect(consumeProvision(inv, player).ok).toBe(true);
+    expect(player.vitals.health).toBe(84);
+    expect(player.vitals.hunger).toBe(80);
+
+    // Build A-Frame Shelter and verify checkpoint anchor
+    const shelterRes = placeBlueprint(world, 'shelter', -6, 106, 0);
+    expect(shelterRes.ok).toBe(true);
+    const shelter = shelterRes.structure!;
+    for (let i = 0; i < 6; i++) {
+      inv.logs = 1;
+      contributeToStructure(shelter, inv, player);
+    }
+    inv.sticks = 4;
+    contributeToStructure(shelter, inv, player);
+    contributeToStructure(shelter, inv, player);
+    expect(shelter.complete).toBe(true);
+    expect(player.CheckpointPos).not.toBeNull();
+  });
+});
+
+describe('Crafting, Fishing (Rod & Spear), Projectiles & Nocturnal Mutants', () => {
+  it('crafts Spear, Bow, Fishing Rod, and Pitch Torch cleanly', () => {
+    const inv = createInitialInventory();
+    const player = createInitialPlayerState();
+    inv.sticks = 10;
+    inv.stones = 4;
+    inv.rope = 4;
+    inv.cloth = 4;
+
+    expect(craftRecipe(inv, player, 'spear').ok).toBe(true);
+    expect(inv.unlockedWeapons.spear).toBe(true);
+    // Duplicate permanent weapon craft is blocked
+    expect(craftRecipe(inv, player, 'spear').ok).toBe(false);
+
+    expect(craftRecipe(inv, player, 'bow').ok).toBe(true);
+    expect(inv.unlockedWeapons.bow).toBe(true);
+    expect(inv.arrows).toBe(6);
+
+    expect(craftRecipe(inv, player, 'rod').ok).toBe(true);
+    expect(craftRecipe(inv, player, 'torch').ok).toBe(true);
+  });
+
+  it('supports tension rod-fishing and line-snap edge case', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    // Stand on southern shoreline facing south (+Z) into ocean surf
+    player.x = 0;
+    player.z = 148;
+    player.yaw = Math.PI; // Facing +Z ocean
+
+    const cast = castFishingLine(world, player);
+    expect(cast.ok).toBe(true);
+    expect(world.fishing.phase).toBe('bobber_waiting');
+
+    // Wait until bite window
+    stepFishing(world, player, inv, 5.0, false, false);
+    expect(world.fishing.phase).toBe('bite_window');
+
+    // Strike hook!
+    stepFishing(world, player, inv, 0.05, true, true);
+    expect(world.fishing.phase).toBe('reeling');
+
+    // Controlled reeling: reel when calm, release when fish surges
+    for (let i = 0; i < 160 && world.fishing.phase === 'reeling'; i++) {
+      const shouldHold = !world.fishing.fishPulling || world.fishing.tension < 55;
+      stepFishing(world, player, inv, 0.1, shouldHold, false);
+    }
+    expect(inv.raw_fish).toBe(1);
+
+    // Verify line snaps if player recklessly holds reel at max strain
+    world.fishing.phase = 'reeling';
+    world.fishing.tension = 92;
+    world.fishing.fishPulling = true;
+    world.fishing.pullSwitchTimer = 5;
+    world.fishing.distanceRemaining = 15;
+    const snapEv = stepFishing(world, player, inv, 0.3, true, false);
+    expect(snapEv.snapped).toBe(true);
+    expect(world.fishing.phase).toBe('snapped');
+  });
+
+  it('catches swimming 3D coastal fish with a thrown Spear and deals 2.2x Bow headshots', () => {
+    const world = createIslandWorldState(409);
+    const inv = createInitialInventory();
+    const targetFish = world.fish[0];
+
+    spawnProjectile(
+      world,
+      'spear',
+      targetFish.x,
+      targetFish.y,
+      targetFish.z + 1.0,
+      0,
+      0,
+      -1,
+      25,
+      60
+    );
+    const fishHit = stepProjectiles(world, inv, 0.1);
+    expect(fishHit.caughtFishBySpear).toBe(true);
+    expect(inv.raw_fish).toBe(1);
+
+    // Spawn a nocturnal stalker and shoot it in the head with an arrow
+    const player = createInitialPlayerState();
+    const stalker = spawnStalkerNearPlayer(world, player, 'stalker', 'charging')!;
+    expect(stalker).not.toBeNull();
+    const headY = stalker.y + 1.62;
+
+    spawnProjectile(
+      world,
+      'arrow',
+      stalker.x,
+      headY,
+      stalker.z + 1.5,
+      0,
+      0,
+      -1,
+      40,
+      50
+    );
+    const shotEv = stepProjectiles(world, inv, 0.08);
+    expect(shotEv.headshot).toBe(true);
+    expect(shotEv.killedStalkerCount).toBe(1);
+    expect(stalker.behavior).toBe('dead');
+  });
+
+  it('ignites Stalkers with the Pitch Torch, impales them on Log Stakes, and advances to Dawn', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    // Place completed Sharpened Log Stakes right in front of player
+    const stakes = placeBlueprint(world, 'stakes', player.x, player.z - 2.5, 0).structure!;
+    stakes.complete = true;
+
+    // Place charging stalker just beyond stakes so it charges into them
+    const st = spawnStalkerNearPlayer(world, player, 'stalker', 'charging')!;
+    st.x = player.x;
+    st.z = player.z - 3.6;
+    st.y = getTerrainHeight(st.x, st.z);
+
+    let impaled = false;
+    for (let i = 0; i < 15; i++) {
+      const ev = stepStalkersAndDirector(world, player, 'night', 22.0, 0.1);
+      if (ev.stalkerImpaledOnStakes) impaled = true;
+    }
+    expect(impaled).toBe(true);
+    expect(st.hp).toBeLessThan(st.maxHp);
+
+    // Strike a stalker with the Pitch Torch -> sets burnTimer > 0
+    const st2 = spawnStalkerNearPlayer(world, player, 'stalker', 'charging')!;
+    st2.x = player.x;
+    st2.z = player.z - 1.5;
+    player.yaw = 0;
+    const torchHit = performMeleeStrike(world, player, inv, 'torch');
+    expect(torchHit.hitmarker).toBe(true);
+    expect(st2.burnTimer).toBeGreaterThan(0);
+
+    // Advance clock from 15:30 through Night to 06:00 Dawn on Day 2
+    const dn = createInitialDayNight();
+    expect(formatMilitaryTime(dn.hours)).toBe('15:30');
+    let sawDusk = false;
+    let sawNight = false;
+    let sawDawnVictory = false;
+    for (let step = 0; step < 650; step++) {
+      const res = advanceDayNight(dn, 1.0);
+      if (res.enteredDusk) sawDusk = true;
+      if (res.enteredNight) sawNight = true;
+      if (res.crossedDawn) sawDawnVictory = true;
+    }
+    expect(sawDusk).toBe(true);
+    expect(sawNight).toBe(true);
+    expect(sawDawnVictory).toBe(true);
+    expect(dn.survivedFirstNight).toBe(true);
+    expect(getTimePhase(6.2)).toBe('dawn');
+  });
+
+  it('handles player movement collision, armor absorption, and checkpoint respawn', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    player.CheckpointPos = { x: -5, z: 105 };
+
+    stepPlayerMovement(
+      player,
+      world,
+      { forward: 1, strafe: 0, sprint: true, crouch: false, jumpPressed: true },
+      0.1
+    );
+    expect(Number.isFinite(player.x)).toBe(true);
+    expect(Number.isFinite(player.y)).toBe(true);
+
+    player.vitals.armor = 30;
+    player.vitals.health = 80;
+    const hpLost = applyPlayerDamage(player, 20);
+    expect(hpLost).toBeLessThan(20);
+    expect(player.vitals.armor).toBeLessThan(30);
+
+    stepPlayerVitals(player, 2.0, {
+      isNight: true,
+      nearLitFire: true,
+      insideShelter: false,
+      holdingTorch: false,
+    });
+    expect(player.vitals.warmth).toBeGreaterThan(85);
+
+    respawnPlayerAtCheckpoint(player);
+    expect(player.x).toBe(-5);
+    expect(player.z).toBe(105);
+    expect(player.vitals.health).toBe(75);
+  });
+});

@@ -1,0 +1,203 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { createIslandTerrainGeometry, PLAYER_CRASH_SPAWN, CRASH_SITE } from '../src/world/terrain';
+import { WaterAndSkySystem } from '../src/graphics/waterSky';
+import { FlightIntroRenderer } from '../src/graphics/flightScene';
+import { IslandWorldRenderer } from '../src/graphics/islandScene';
+import { FirstPersonViewmodels } from '../src/graphics/viewmodels';
+import { ProceduralTextureSet } from '../src/graphics/textures';
+import { createFlightIntroState, stepFlightIntro } from '../src/sim/flightIntro';
+import { sampleAtmosphere } from '../src/sim/dayNight';
+import {
+  chopTreeInFront,
+  contributeToStructure,
+  createIslandWorldState,
+  findHoveredInteractable,
+  placeBlueprint,
+  spawnStalkerNearPlayer,
+  stepTrees,
+} from '../src/sim/worldEntities';
+import { createInitialInventory, createInitialPlayerState } from '../src/sim/inventoryCrafting';
+
+function createDummyTextures(): ProceduralTextureSet {
+  const mk = () => new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  return {
+    bark: mk() as unknown as THREE.CanvasTexture,
+    woodEnd: mk() as unknown as THREE.CanvasTexture,
+    fuselageMetal: mk() as unknown as THREE.CanvasTexture,
+    tacticalSteel: mk() as unknown as THREE.CanvasTexture,
+    gloveFabric: mk() as unknown as THREE.CanvasTexture,
+    softParticle: mk() as unknown as THREE.CanvasTexture,
+    terrainDetail: mk() as unknown as THREE.CanvasTexture,
+  };
+}
+
+beforeAll(() => {
+  // Minimal 2D canvas mock for Node Vitest environment so FlightIntroRenderer avionics canvas runs cleanly
+  if (typeof globalThis.document === 'undefined') {
+    const noop = () => {};
+    const fakeCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      fillRect: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      stroke: noop,
+      arc: noop,
+      fill: noop,
+      save: noop,
+      restore: noop,
+      rect: noop,
+      clip: noop,
+      translate: noop,
+      rotate: noop,
+      fillText: noop,
+      createRadialGradient: () => ({ addColorStop: noop }),
+    };
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: () => ({
+        width: 256,
+        height: 256,
+        getContext: () => fakeCtx,
+      }),
+    };
+  }
+});
+
+describe('Three.js Right-Handed Coordinate & Scene Graph Verification', () => {
+  it('aligns Three.js camera YXZ rotation (-yaw) with simulation forward vector (+sin(yaw), -cos(yaw))', () => {
+    const cam = new THREE.PerspectiveCamera(68, 16 / 9, 0.08, 1400);
+    cam.rotation.order = 'YXZ';
+
+    const testAngles = [
+      { yaw: 0, pitch: 0 },
+      { yaw: Math.PI / 2, pitch: 0 },
+      { yaw: -Math.PI / 3, pitch: 0.35 },
+      { yaw: 2.4, pitch: -0.5 },
+    ];
+
+    for (const { yaw, pitch } of testAngles) {
+      cam.rotation.set(pitch, -yaw, 0);
+      cam.updateMatrixWorld();
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+
+      const expectedX = Math.sin(yaw) * Math.cos(pitch);
+      const expectedY = Math.sin(pitch);
+      const expectedZ = -Math.cos(yaw) * Math.cos(pitch);
+
+      expect(fwd.x).toBeCloseTo(expectedX, 5);
+      expect(fwd.y).toBeCloseTo(expectedY, 5);
+      expect(fwd.z).toBeCloseTo(expectedZ, 5);
+    }
+  });
+
+  it('orients player at crash wakeup directly toward the orange Tactical Axe case & smoking fuselage', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const lookX = Math.sin(player.yaw);
+    const lookZ = -Math.cos(player.yaw);
+
+    // Dot product toward CRASH_SITE should be strongly positive (in front of player!)
+    const toCrashX = CRASH_SITE.x - PLAYER_CRASH_SPAWN.x;
+    const toCrashZ = CRASH_SITE.z - PLAYER_CRASH_SPAWN.z;
+    const dist = Math.hypot(toCrashX, toCrashZ);
+    const dotCrash = (toCrashX * lookX + toCrashZ * lookZ) / dist;
+    expect(dotCrash).toBeGreaterThan(0.92);
+
+    // Walking 2 steps forward puts the Tactical Axe case immediately in hover range!
+    player.x += lookX * 2.2;
+    player.z += lookZ * 2.2;
+    const hovered = findHoveredInteractable(world, player);
+    expect(hovered?.type).toBe('drop');
+    if (hovered?.type === 'drop') {
+      expect(hovered.drop.luggageContents?.unlockAxe).toBe(true);
+    }
+  });
+
+  it('builds valid vertex-colored 3D island geometry without NaN vertices or normals', () => {
+    const geom = createIslandTerrainGeometry(420, 60);
+    const pos = geom.attributes.position as THREE.BufferAttribute;
+    const col = geom.attributes.color as THREE.BufferAttribute;
+    const norm = geom.attributes.normal as THREE.BufferAttribute;
+
+    expect(pos.count).toBe(61 * 61);
+    expect(col.count).toBe(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      expect(Number.isFinite(pos.getY(i))).toBe(true);
+      expect(Number.isFinite(norm.getY(i))).toBe(true);
+      expect(col.getX(i)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('updates WaterAndSkySystem across afternoon, dusk, night, and dawn', () => {
+    const scene = new THREE.Scene();
+    const ws = new WaterAndSkySystem(scene);
+
+    for (const h of [15.5, 18.8, 23.5, 6.2]) {
+      const atmos = sampleAtmosphere(h);
+      ws.update(h * 10, atmos, 0, 100);
+      expect(Number.isFinite(ws.sunLight.intensity)).toBe(true);
+    }
+    // At midnight (23.5), moon light & starfield are active
+    ws.update(100, sampleAtmosphere(23.5), 0, 0);
+    expect(ws.sunLight.intensity).toBeGreaterThan(0.3);
+  });
+
+  it('drives FlightIntroRenderer, IslandWorldRenderer, and FirstPersonViewmodels cleanly', () => {
+    const scene = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera(68, 16 / 9, 0.08, 1400);
+    const tex = createDummyTextures();
+
+    // 1. Flight Intro 3D Renderer
+    const flightSim = createFlightIntroState(409);
+    const flightVis = new FlightIntroRenderer(tex);
+    scene.add(flightVis.root);
+    for (let i = 0; i < 170; i++) {
+      stepFlightIntro(flightSim, 0.1, { rollInput: 0, pitchInput: 0, suppressFirePressed: false });
+    }
+    flightVis.update(flightSim, cam, scene, 0.016, false);
+    expect(flightSim.engineFire).toBe(true);
+
+    // 2. Island 3D World Renderer + Dynamic Tree Felling + Snap-Built Structures + Stalkers
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+    const islandVis = new IslandWorldRenderer(world, tex);
+    scene.add(islandVis.root);
+
+    // Chop a tree so it swaps from InstancedMesh to dynamic falling 3D mesh
+    const tree = world.trees[0];
+    player.x = tree.x;
+    player.z = tree.z + 2.0;
+    player.yaw = 0;
+    for (let c = 0; c < 4; c++) chopTreeInFront(world, player, 35);
+    stepTrees(world, 0.2);
+
+    // Place & build a Campfire + spawn a Stalker
+    const bp = placeBlueprint(world, 'campfire', 0, 108, 0).structure!;
+    inv.stones = 4;
+    inv.sticks = 4;
+    while (!bp.complete) contributeToStructure(bp, inv, player);
+    spawnStalkerNearPlayer(world, player, 'pale_brute', 'charging');
+
+    islandVis.updateBlueprintPreview('stakes', 2, 106, 0.5, true);
+    islandVis.update(world, player, new THREE.Vector3(0, 2, 108), 5.0, 0.016);
+
+    // 3. First-Person Viewmodels (Axe, Bow Draw, Carried Shoulder Logs, Flashlight, Torch)
+    const vm = new FirstPersonViewmodels(cam, tex);
+    inv.logs = 2;
+    inv.arrows = 4;
+    player.flashlightOn = true;
+
+    for (const w of ['hands', 'axe', 'spear', 'bow', 'rod', 'torch'] as const) {
+      player.equippedWeapon = w;
+      vm.triggerSwing(w === 'spear' ? 'jab' : 'chop');
+      vm.update(player, inv, world.fishing, 0.75, 3.2, 0.05);
+    }
+    expect(vm.worldTorchLight.intensity).toBeGreaterThan(2.0);
+    expect(vm.worldFlashlight.intensity).toBeGreaterThan(4.0);
+  });
+});
