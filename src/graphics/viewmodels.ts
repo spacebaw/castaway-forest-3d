@@ -19,206 +19,398 @@ export class FirstPersonViewmodels {
   private readonly weaponGroups: Record<WeaponId, THREE.Group>;
   private bowStringLine!: THREE.Line;
   private bowArrowMesh!: THREE.Group;
+  private bowRightDrawHand!: THREE.Group;
   private rodFlexGroup!: THREE.Group;
   private torchFlameGroup!: THREE.Group;
+  private flashlightBeamCone!: THREE.Mesh;
 
   // Animation state
   private bobTime = 0;
   private swayX = 0;
   private swayY = 0;
-  private swingProgress = 0; // 0 = idle, >0 = active swing
+  private swingProgress = 0;
   private swingDuration = 0.38;
   private swingType: 'chop' | 'jab' | 'throw' = 'chop';
 
   constructor(worldCamera: THREE.PerspectiveCamera, textures: ProceduralTextureSet) {
-    // Viewmodel lighting so hands/steel have crisp rim & top highlights even at night
-    const vmHemi = new THREE.HemisphereLight(0xbfd8f0, 0x26221c, 0.85);
-    const vmKey = new THREE.DirectionalLight(0xfff1dc, 1.35);
-    vmKey.position.set(1.2, 2.0, 1.5);
-    this.vmScene.add(vmHemi, vmKey);
+    // Crisp rim & top key lighting for tactical hands, brushed steel & wood grain
+    const vmHemi = new THREE.HemisphereLight(0xc2dbf2, 0x26211b, 0.88);
+    const vmKey = new THREE.DirectionalLight(0xfff1dc, 1.45);
+    vmKey.position.set(1.3, 2.2, 1.6);
+    const vmRim = new THREE.DirectionalLight(0x8bb8e8, 0.45);
+    vmRim.position.set(-1.5, 0.8, -0.8);
+    this.vmScene.add(vmHemi, vmKey, vmRim);
     this.vmScene.add(this.vmCamera);
     this.vmCamera.add(this.rigRoot);
 
-    const gloveMat = new THREE.MeshStandardMaterial({
+    const sleeveMat = new THREE.MeshStandardMaterial({
       map: textures.gloveFabric,
-      color: 0x2b3028,
-      roughness: 0.84,
+      normalMap: textures.gloveNormal,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      color: 0x2b3228,
+      roughness: 0.86,
+    });
+    const gloveLeatherMat = new THREE.MeshStandardMaterial({
+      map: textures.gloveFabric,
+      normalMap: textures.gloveNormal,
+      color: 0x1e211e,
+      roughness: 0.68,
+      metalness: 0.08,
+    });
+    const knuckleArmorMat = new THREE.MeshStandardMaterial({
+      map: textures.tacticalSteel,
+      normalMap: textures.metalNormal,
+      color: 0x191c20,
+      roughness: 0.36,
+      metalness: 0.55,
     });
     const skinWristMat = new THREE.MeshStandardMaterial({
       color: 0xa97d60,
-      roughness: 0.78,
+      roughness: 0.76,
     });
     const steelMat = new THREE.MeshStandardMaterial({
       map: textures.tacticalSteel,
-      color: 0x2c3137,
-      roughness: 0.34,
-      metalness: 0.82,
+      normalMap: textures.metalNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      color: 0x2c3239,
+      roughness: 0.32,
+      metalness: 0.86,
     });
     const edgeSteelMat = new THREE.MeshStandardMaterial({
-      color: 0xbac4ce,
-      roughness: 0.22,
-      metalness: 0.92,
+      color: 0xd0dae3,
+      roughness: 0.16,
+      metalness: 0.96,
+    });
+    const flintMat = new THREE.MeshStandardMaterial({
+      map: textures.rock,
+      normalMap: textures.rockNormal,
+      color: 0x353a40,
+      roughness: 0.34,
+      metalness: 0.2,
     });
     const woodMat = new THREE.MeshStandardMaterial({
       map: textures.bark,
-      color: 0x6f5339,
-      roughness: 0.86,
+      normalMap: textures.barkNormal,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      color: 0x785a3e,
+      roughness: 0.84,
+    });
+    const corkMat = new THREE.MeshStandardMaterial({
+      map: textures.terrainDetail,
+      color: 0xb59162,
+      roughness: 0.92,
     });
     const logEndMat = new THREE.MeshStandardMaterial({
       map: textures.woodEnd,
+      normalMap: textures.woodEndNormal,
       roughness: 0.82,
     });
     const cordMat = new THREE.MeshStandardMaterial({
-      color: 0x4b533b,
-      roughness: 0.9,
+      map: textures.gloveFabric,
+      normalMap: textures.gloveNormal,
+      color: 0x525a40,
+      roughness: 0.88,
+    });
+    const resinMat = new THREE.MeshStandardMaterial({
+      color: 0xe38f24,
+      emissive: 0x592604,
+      roughness: 0.14,
     });
 
-    // Helper to build a tactical gloved forearm + hand
-    const makeArm = (side: 1 | -1): THREE.Group => {
+    // Helper: Detailed Tactical Forearm + Cuff + Wrist Watch (left) + Knuckle Plate + Thumb + 4 Curled Fingers
+    const makeArm = (side: 1 | -1, gripping = true): THREE.Group => {
       const g = new THREE.Group();
-      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.058, 0.36, 10), gloveMat);
-      sleeve.rotation.x = Math.PI / 2;
-      sleeve.position.set(0, -0.04, 0.22);
-      const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.041, 0.045, 0.06, 10), skinWristMat);
-      wrist.rotation.x = Math.PI / 2;
+
+      // Ripstop jacket forearm & rolled cuff
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.058, 0.35, 12), sleeveMat);
+      sleeve.rotation.x = Math.PI * 0.5;
+      sleeve.position.set(0, -0.04, 0.23);
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.011, 7, 14), sleeveMat);
+      cuff.position.set(0, -0.025, 0.06);
+      g.add(sleeve, cuff);
+
+      const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.043, 0.055, 10), skinWristMat);
+      wrist.rotation.x = Math.PI * 0.5;
       wrist.position.set(0, -0.02, 0.03);
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.088, 0.095), gloveMat);
-      palm.position.set(side * -0.005, 0, -0.03);
-      g.add(sleeve, wrist, palm);
+      g.add(wrist);
+
+      // Luminous Tactical Field Watch on Left Wrist!
+      if (side === -1) {
+        const strap = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.008, 6, 14), cordMat);
+        strap.position.set(0, -0.02, 0.035);
+        const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.012, 12), steelMat);
+        bezel.position.set(0.015, 0.018, 0.035);
+        const dial = new THREE.Mesh(
+          new THREE.CircleGeometry(0.016, 12),
+          new THREE.MeshBasicMaterial({ color: 0x58e69c })
+        );
+        dial.rotation.x = -Math.PI * 0.5;
+        dial.position.set(0.015, 0.025, 0.035);
+        g.add(strap, bezel, dial);
+      }
+
+      // Sculpted Glove Palm + Molded Carbon Knuckle Guard
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.042, 0.088), gloveLeatherMat);
+      palm.position.set(side * -0.004, -0.008, -0.028);
+      const knuckleGuard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.016, 0.032), knuckleArmorMat);
+      knuckleGuard.position.set(side * -0.004, 0.018, -0.052);
+      g.add(palm, knuckleGuard);
+
+      // Opposing Thumb
+      const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.056, 8), gloveLeatherMat);
+      thumb.position.set(side * -0.044, -0.004, -0.038);
+      thumb.rotation.set(gripping ? 0.55 : 0.85, side * 0.42, side * -0.45);
+      g.add(thumb);
+
+      // 4 Articulated Fingers (curled around haft when gripping, guarded fist otherwise)
+      for (let f = 0; f < 4; f++) {
+        const fx = side * (-0.03 + f * 0.019);
+        const fLen = f === 1 || f === 2 ? 0.048 : 0.042;
+        const prox = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.011, fLen, 7), gloveLeatherMat);
+        prox.position.set(fx, -0.006, -0.078);
+        prox.rotation.x = gripping ? 1.15 : 1.45;
+        const dist = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.0095, 0.034, 7), gloveLeatherMat);
+        dist.position.set(fx, -0.028, gripping ? -0.082 : -0.068);
+        dist.rotation.x = gripping ? 2.35 : 2.75;
+        g.add(prox, dist);
+      }
+
       return g;
     };
 
-    // 1. HANDS (Bare tactical guard)
+    // 1. HANDS (Tactical CQC Guard)
     const handsGroup = new THREE.Group();
-    const hRight = makeArm(1);
+    const hRight = makeArm(1, false);
     hRight.position.set(0.22, -0.24, -0.38);
-    hRight.rotation.set(0.28, -0.22, 0.15);
-    const hLeft = makeArm(-1);
-    hLeft.position.set(-0.22, -0.26, -0.4);
-    hLeft.rotation.set(0.25, 0.24, -0.15);
+    hRight.rotation.set(0.32, -0.24, 0.16);
+    const hLeft = makeArm(-1, false);
+    hLeft.position.set(-0.22, -0.25, -0.4);
+    hLeft.rotation.set(0.28, 0.26, -0.16);
     handsGroup.add(hRight, hLeft);
 
-    // 2. TACTICAL SURVIVAL AXE
+    // 2. BEARDED TACTICAL SURVIVAL TOMAHAWK AXE
     const axeGroup = new THREE.Group();
-    const axeArm = makeArm(1);
-    axeArm.position.set(0.26, -0.26, -0.44);
+    const axeArm = makeArm(1, true);
+    axeArm.position.set(0.255, -0.26, -0.44);
     axeArm.rotation.set(0.18, -0.15, 0.08);
 
-    const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.023, 0.56, 10), steelMat);
-    haft.position.set(0.25, -0.08, -0.48);
-    haft.rotation.x = 0.22;
+    const axeRig = new THREE.Group();
+    axeRig.position.set(0.25, -0.08, -0.48);
+    axeRig.rotation.x = 0.22;
 
-    const gripWrap = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.025, 0.22, 10), cordMat);
-    gripWrap.position.set(0.25, -0.2, -0.45);
-    gripWrap.rotation.x = 0.22;
+    // Contoured G10/steel full-tang haft + ribbed paracord grip + pommel lanyard ring
+    const haft = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.58, 0.042), steelMat);
+    const pommel = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.045, 0.058), steelMat);
+    pommel.position.set(0, -0.29, 0.008);
+    for (let r = 0; r < 9; r++) {
+      const wrapRing = new THREE.Mesh(new THREE.TorusGeometry(0.025, 0.0065, 6, 12), cordMat);
+      wrapRing.rotation.x = Math.PI * 0.5;
+      wrapRing.scale.set(0.75, 1.15, 1.0);
+      wrapRing.position.set(0, -0.24 + r * 0.024, 0);
+      axeRig.add(wrapRing);
+    }
 
-    const axeHead = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.13, 0.19), steelMat);
-    axeHead.position.set(0.25, 0.15, -0.55);
-    axeHead.rotation.x = 0.22;
+    // Bearded axe head + lower beard hook + polished convex cutting bevel + rear breaching spike + hex bolts
+    const axeCheek = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.125, 0.175), steelMat);
+    axeCheek.position.set(0, 0.22, -0.055);
+    const axeBeard = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.065, 0.068), steelMat);
+    axeBeard.position.set(0, 0.145, -0.105);
+    axeBeard.rotation.x = 0.24;
 
-    const axeBevel = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.15, 0.045), edgeSteelMat);
-    axeBevel.position.set(0.25, 0.14, -0.65);
-    axeBevel.rotation.x = 0.22;
+    // Curved sharpened mirror-steel bit bevel
+    const axeBit = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.11, 0.012, 14, 1, false, -0.58, 1.16),
+      edgeSteelMat
+    );
+    axeBit.rotation.z = Math.PI * 0.5;
+    axeBit.rotation.y = Math.PI * 0.5;
+    axeBit.position.set(0, 0.2, -0.065);
 
-    const backSpike = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.09, 6), steelMat);
-    backSpike.rotation.x = Math.PI / 2 + 0.22;
-    backSpike.position.set(0.25, 0.16, -0.43);
+    const backSpike = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.115, 4), steelMat);
+    backSpike.rotation.x = Math.PI * 0.5;
+    backSpike.position.set(0, 0.225, 0.085);
 
-    axeGroup.add(axeArm, haft, gripWrap, axeHead, axeBevel, backSpike);
+    for (const by of [0.19, 0.25]) {
+      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.036, 6), edgeSteelMat);
+      bolt.rotation.z = Math.PI * 0.5;
+      bolt.position.set(0, by, 0);
+      axeRig.add(bolt);
+    }
 
-    // 3. CRAFTED HUNTING SPEAR
+    axeRig.add(haft, pommel, axeCheek, axeBeard, axeBit, backSpike);
+    axeGroup.add(axeArm, axeRig);
+
+    // 3. CRAFTED KNAPPED-FLINT HUNTING SPEAR
     const spearGroup = new THREE.Group();
-    const spearArm = makeArm(1);
+    const spearArm = makeArm(1, true);
     spearArm.position.set(0.27, -0.25, -0.42);
-    const spearShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 1.55, 8), woodMat);
-    spearShaft.rotation.x = Math.PI / 2 - 0.08;
-    spearShaft.position.set(0.26, -0.18, -0.62);
-    const spearLash = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.09, 8), cordMat);
-    spearLash.rotation.x = Math.PI / 2 - 0.08;
-    spearLash.position.set(0.26, -0.12, -1.34);
-    const spearTip = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.2, 5), edgeSteelMat);
-    spearTip.rotation.x = -Math.PI / 2 - 0.08;
-    spearTip.position.set(0.26, -0.1, -1.47);
-    spearGroup.add(spearArm, spearShaft, spearLash, spearTip);
 
-    // 4. SAPLING HUNTING BOW + ANIMATED BOWSTRING & ARROW
+    const spearShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.021, 1.58, 10), woodMat);
+    spearShaft.rotation.x = Math.PI * 0.5 - 0.08;
+    spearShaft.position.set(0.26, -0.18, -0.63);
+
+    const spearGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.24, 10), cordMat);
+    spearGrip.rotation.x = Math.PI * 0.5 - 0.08;
+    spearGrip.position.set(0.26, -0.2, -0.42);
+
+    const spearLash = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.023, 0.11, 9), cordMat);
+    spearLash.rotation.x = Math.PI * 0.5 - 0.08;
+    spearLash.position.set(0.26, -0.12, -1.36);
+
+    const spearTip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.24, 4), flintMat);
+    spearTip.scale.set(0.48, 1.0, 1.25);
+    spearTip.rotation.x = -Math.PI * 0.5 - 0.08;
+    spearTip.position.set(0.26, -0.1, -1.5);
+
+    spearGroup.add(spearArm, spearShaft, spearGrip, spearLash, spearTip);
+
+    // 4. RECURVE SAPLING HUNTING BOW + ANIMATED BOWSTRING, FEATHERED ARROW & RIGHT DRAW HAND
     const bowGroup = new THREE.Group();
-    const bowLeftArm = makeArm(-1);
-    bowLeftArm.position.set(-0.14, -0.22, -0.52);
-    bowLeftArm.rotation.set(0.08, 0.22, -0.2);
+    const bowLeftArm = makeArm(-1, true);
+    bowLeftArm.position.set(-0.13, -0.21, -0.52);
+    bowLeftArm.rotation.set(0.08, 0.22, -0.22);
 
-    const limbUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.018, 0.46, 8), woodMat);
-    limbUpper.position.set(-0.12, 0.06, -0.58);
+    const riser = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 10), cordMat);
+    riser.position.set(-0.07, -0.15, -0.58);
+    riser.rotation.z = -0.22;
+
+    const limbUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.018, 0.44, 9), woodMat);
+    limbUpper.position.set(-0.125, 0.09, -0.57);
     limbUpper.rotation.z = -0.22;
-    limbUpper.rotation.x = -0.14;
+    limbUpper.rotation.x = -0.16;
 
-    const limbLower = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.012, 0.46, 8), woodMat);
-    limbLower.position.set(-0.02, -0.36, -0.58);
+    const limbLower = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.009, 0.44, 9), woodMat);
+    limbLower.position.set(-0.015, -0.39, -0.57);
     limbLower.rotation.z = -0.22;
-    limbLower.rotation.x = 0.14;
+    limbLower.rotation.x = 0.16;
 
     const stringGeom = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-0.17, 0.27, -0.54),
-      new THREE.Vector3(-0.07, -0.15, -0.54),
-      new THREE.Vector3(0.03, -0.56, -0.54),
+      new THREE.Vector3(-0.175, 0.29, -0.53),
+      new THREE.Vector3(-0.07, -0.14, -0.53),
+      new THREE.Vector3(0.035, -0.57, -0.53),
     ]);
     this.bowStringLine = new THREE.Line(
       stringGeom,
-      new THREE.LineBasicMaterial({ color: 0xdad5c8 })
+      new THREE.LineBasicMaterial({ color: 0xe2ddd0 })
     );
 
     this.bowArrowMesh = new THREE.Group();
-    const arrShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.68, 6), woodMat);
-    arrShaft.rotation.x = Math.PI / 2;
-    const arrHead = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.07, 5), edgeSteelMat);
-    arrHead.rotation.x = -Math.PI / 2;
-    arrHead.position.z = -0.36;
-    this.bowArrowMesh.add(arrShaft, arrHead);
+    const arrShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, 0.72, 7), woodMat);
+    arrShaft.rotation.x = Math.PI * 0.5;
+    const arrHead = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.085, 4), flintMat);
+    arrHead.scale.set(0.45, 1.0, 1.2);
+    arrHead.rotation.x = -Math.PI * 0.5;
+    arrHead.position.z = -0.38;
+    const arrLash = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.035, 6), cordMat);
+    arrLash.rotation.x = Math.PI * 0.5;
+    arrLash.position.z = -0.33;
+    this.bowArrowMesh.add(arrShaft, arrHead, arrLash);
+
+    const vaneMat = new THREE.MeshStandardMaterial({ color: 0xded8ca, side: THREE.DoubleSide });
+    for (let v = 0; v < 3; v++) {
+      const vane = new THREE.Mesh(new THREE.PlaneGeometry(0.024, 0.095), vaneMat);
+      const a = (v / 3) * Math.PI * 2;
+      vane.rotation.x = Math.PI * 0.5;
+      vane.rotation.y = a;
+      vane.position.set(Math.cos(a) * 0.01, Math.sin(a) * 0.01, 0.29);
+      this.bowArrowMesh.add(vane);
+    }
     this.bowArrowMesh.position.set(-0.06, -0.14, -0.52);
 
-    bowGroup.add(bowLeftArm, limbUpper, limbLower, this.bowStringLine, this.bowArrowMesh);
+    this.bowRightDrawHand = makeArm(1, true);
+    this.bowRightDrawHand.position.set(0.02, -0.16, -0.18);
+    this.bowRightDrawHand.rotation.set(0.05, 0.18, -0.35);
 
-    // 5. TENSION FISHING ROD
+    bowGroup.add(
+      bowLeftArm,
+      riser,
+      limbUpper,
+      limbLower,
+      this.bowStringLine,
+      this.bowArrowMesh,
+      this.bowRightDrawHand
+    );
+
+    // 5. TENSION SPINNING-REEL FISHING ROD WITH CORK GRIP & CERAMIC LINE GUIDES
     const rodGroup = new THREE.Group();
-    const rodArm = makeArm(1);
+    const rodArm = makeArm(1, true);
     rodArm.position.set(0.25, -0.27, -0.42);
     this.rodFlexGroup = new THREE.Group();
     this.rodFlexGroup.position.set(0.24, -0.22, -0.45);
-    const rodBase = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.02, 0.65, 8), woodMat);
+
+    const corkGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.28, 10), corkMat);
+    corkGrip.rotation.x = -0.95;
+    corkGrip.position.set(0, 0.05, -0.07);
+
+    const rodBase = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.016, 0.58, 9), woodMat);
     rodBase.rotation.x = -0.95;
-    rodBase.position.set(0, 0.18, -0.24);
-    const rodTip = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.012, 0.65, 8), steelMat);
+    rodBase.position.set(0, 0.22, -0.29);
+
+    const rodTip = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.01, 0.68, 8), steelMat);
     rodTip.rotation.x = -1.05;
-    rodTip.position.set(0, 0.52, -0.74);
-    const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.05, 10), steelMat);
-    reel.rotation.z = Math.PI / 2;
-    reel.position.set(-0.03, 0.04, -0.1);
-    this.rodFlexGroup.add(rodBase, rodTip, reel);
+    rodTip.position.set(0, 0.53, -0.75);
+
+    // Spinning Reel + Spool + Wire Bail + Crank Handle
+    const reelStem = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.055, 0.018), steelMat);
+    reelStem.position.set(0, 0.04, -0.12);
+    const reelSpool = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.056, 12), edgeSteelMat);
+    reelSpool.rotation.x = -0.95;
+    reelSpool.position.set(0, 0.01, -0.14);
+    const bailRing = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.0035, 6, 14), edgeSteelMat);
+    bailRing.position.set(0, 0.02, -0.15);
+    const crank = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.055, 6), steelMat);
+    crank.rotation.z = Math.PI * 0.5;
+    crank.position.set(-0.04, 0.01, -0.12);
+
+    // 4 Line-guide eyelets along rod blank
+    for (let gIdx = 0; gIdx < 4; gIdx++) {
+      const f = (gIdx + 1) / 4;
+      const guide = new THREE.Mesh(new THREE.TorusGeometry(0.014 - f * 0.006, 0.0022, 5, 10), edgeSteelMat);
+      guide.position.set(0, 0.18 + f * 0.48, -0.24 - f * 0.68);
+      this.rodFlexGroup.add(guide);
+    }
+
+    this.rodFlexGroup.add(corkGrip, rodBase, rodTip, reelStem, reelSpool, bailRing, crank);
     rodGroup.add(rodArm, this.rodFlexGroup);
 
-    // 6. RESIN PITCH TORCH
+    // 6. RESIN PITCH TORCH WITH DRIPPING AMBER SAP & GLOWING EMBER BUNDLE
     const torchGroup = new THREE.Group();
-    const torchArm = makeArm(1);
+    const torchArm = makeArm(1, true);
     torchArm.position.set(0.26, -0.28, -0.44);
-    const torchStick = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.56, 8), woodMat);
+
+    const torchStick = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.026, 0.58, 9), woodMat);
     torchStick.position.set(0.25, -0.06, -0.48);
     torchStick.rotation.x = 0.2;
-    const torchHead = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.034, 0.14, 8), cordMat);
+
+    const torchHead = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.034, 0.16, 10), cordMat);
     torchHead.position.set(0.25, 0.18, -0.53);
     torchHead.rotation.x = 0.2;
 
+    const emberCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.044, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xff5a14 })
+    );
+    emberCap.position.set(0.25, 0.25, -0.545);
+
+    for (const [rx, ry, rz] of [[0.22, 0.12, -0.51], [0.28, 0.09, -0.50]] as const) {
+      const sap = new THREE.Mesh(new THREE.SphereGeometry(0.016, 6, 6), resinMat);
+      sap.scale.set(0.8, 1.8, 0.8);
+      sap.position.set(rx, ry, rz);
+      torchGroup.add(sap);
+    }
+
     this.torchFlameGroup = new THREE.Group();
-    this.torchFlameGroup.position.set(0.25, 0.3, -0.55);
+    this.torchFlameGroup.position.set(0.25, 0.32, -0.555);
     const tOuter = new THREE.Mesh(
-      new THREE.ConeGeometry(0.085, 0.26, 7),
+      new THREE.ConeGeometry(0.09, 0.28, 8),
       new THREE.MeshBasicMaterial({ color: 0xff6b14, transparent: true, opacity: 0.88 })
     );
     const tInner = new THREE.Mesh(
-      new THREE.ConeGeometry(0.045, 0.17, 6),
-      new THREE.MeshBasicMaterial({ color: 0xffe46b })
+      new THREE.ConeGeometry(0.048, 0.18, 7),
+      new THREE.MeshBasicMaterial({ color: 0xffe875 })
     );
     this.torchFlameGroup.add(tOuter, tInner);
-    torchGroup.add(torchArm, torchStick, torchHead, this.torchFlameGroup);
+    torchGroup.add(torchArm, torchStick, torchHead, emberCap, this.torchFlameGroup);
 
     this.weaponGroups = {
       hands: handsGroup,
@@ -234,40 +426,62 @@ export class FirstPersonViewmodels {
     }
     this.rigRoot.add(this.rightHandPivot);
 
-    // 7. Left-Shoulder Carried Timber Logs (1..3 visible logs!)
+    // 7. Left-Shoulder Carried Normal-Mapped Timber Logs (1..3 visible logs!)
     for (let i = 0; i < 3; i++) {
       const log = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.095, 0.1, 0.95, 9),
+        new THREE.CylinderGeometry(0.095, 0.102, 0.98, 11),
         [woodMat, logEndMat, logEndMat]
       );
-      log.rotation.x = Math.PI / 2 - 0.12;
+      log.rotation.x = Math.PI * 0.5 - 0.12;
       log.rotation.z = 0.08;
       log.position.set(-0.32 + (i % 2) * 0.09, -0.26 + i * 0.085, -0.42);
       this.leftShoulderLogs.add(log);
     }
     this.rigRoot.add(this.leftShoulderLogs);
 
-    // 8. Left-Hand Tactical Flashlight Body
-    const flBody = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.18, 10), steelMat);
-    flBody.rotation.x = Math.PI / 2;
+    // 8. Left-Hand Machined Tactical Flashlight + Crenelated Bezel + Volumetric Beam Cone
+    const flArm = makeArm(-1, true);
+    flArm.position.set(0.02, -0.04, 0.08);
+    flArm.rotation.set(0.12, 0.18, -0.15);
+
+    const flBody = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.18, 12), steelMat);
+    flBody.rotation.x = Math.PI * 0.5;
+    const flHead = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.022, 0.055, 12), steelMat);
+    flHead.rotation.x = Math.PI * 0.5;
+    flHead.position.z = -0.095;
     const flLens = new THREE.Mesh(
-      new THREE.CircleGeometry(0.021, 10),
-      new THREE.MeshBasicMaterial({ color: 0xeaf6ff })
+      new THREE.CircleGeometry(0.025, 12),
+      new THREE.MeshBasicMaterial({ color: 0xf0f8ff })
     );
     flLens.rotation.y = Math.PI;
-    flLens.position.z = -0.091;
-    this.leftHandFlashlight.add(flBody, flLens);
+    flLens.position.z = -0.124;
+
+    this.flashlightBeamCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.42, 1.85, 14, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xdceeff,
+        transparent: true,
+        opacity: 0.055,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    this.flashlightBeamCone.rotation.x = Math.PI * 0.5;
+    this.flashlightBeamCone.position.z = -1.05;
+
+    this.leftHandFlashlight.add(flArm, flBody, flHead, flLens, this.flashlightBeamCone);
     this.leftHandFlashlight.position.set(-0.31, -0.22, -0.44);
     this.rigRoot.add(this.leftHandFlashlight);
 
     // 9. World-Space Flashlight & Held Torch Dynamic Lights
-    this.worldFlashlight = new THREE.SpotLight(0xdceeff, 0, 48, Math.PI * 0.19, 0.45, 1.3);
+    this.worldFlashlight = new THREE.SpotLight(0xdceeff, 0, 52, Math.PI * 0.2, 0.45, 1.25);
     this.worldFlashlight.position.set(-0.22, -0.12, -0.2);
     this.worldFlashlight.target.position.set(0, -0.05, -12);
     worldCamera.add(this.worldFlashlight);
     worldCamera.add(this.worldFlashlight.target);
 
-    this.worldTorchLight = new THREE.PointLight(0xff8426, 0, 17, 1.4);
+    this.worldTorchLight = new THREE.PointLight(0xff8426, 0, 18, 1.35);
     this.worldTorchLight.position.set(0.28, 0.12, -0.55);
     worldCamera.add(this.worldTorchLight);
   }
@@ -297,27 +511,27 @@ export class FirstPersonViewmodels {
     player: PlayerState,
     inv: InventoryState,
     fishing: FishingState,
-    aimHoldAmount: number, // 0..1 for Bow Draw or Spear Aim
+    aimHoldAmount: number,
     elapsed: number,
     dt: number
   ): void {
-    // Toggle visible weapon
     for (const [id, group] of Object.entries(this.weaponGroups)) {
       group.visible = id === player.equippedWeapon;
     }
 
-    // Carried shoulder logs visibility (1..3)
     this.leftShoulderLogs.children.forEach((child, idx) => {
       child.visible = idx < inv.logs && player.equippedWeapon !== 'bow';
     });
 
-    // Tactical flashlight & Torch world lighting
-    this.leftHandFlashlight.visible = player.flashlightOn && inv.logs === 0;
-    this.worldFlashlight.intensity = player.flashlightOn ? 4.8 : 0;
+    const showFlashlightMesh =
+      player.flashlightOn && inv.logs === 0 && player.equippedWeapon !== 'bow';
+    this.leftHandFlashlight.visible = showFlashlightMesh;
+    this.flashlightBeamCone.visible = showFlashlightMesh;
+    this.worldFlashlight.intensity = player.flashlightOn ? 5.2 : 0;
 
     const holdingTorch = player.equippedWeapon === 'torch';
     this.worldTorchLight.intensity = holdingTorch
-      ? 3.1 + Math.sin(elapsed * 23) * 0.55
+      ? 3.3 + Math.sin(elapsed * 23) * 0.55
       : 0;
     if (holdingTorch) {
       this.torchFlameGroup.scale.set(
@@ -334,7 +548,8 @@ export class FirstPersonViewmodels {
     } else {
       this.bobTime += dt * 1.6;
     }
-    const bobAmp = player.onGround && speedHoriz > 0.25 ? (player.sprinting ? 0.022 : 0.011) : 0.0025;
+    const bobAmp =
+      player.onGround && speedHoriz > 0.25 ? (player.sprinting ? 0.022 : 0.011) : 0.0025;
     const bobX = Math.cos(this.bobTime * 0.5) * bobAmp;
     const bobY = Math.abs(Math.sin(this.bobTime)) * bobAmp * 1.25;
 
@@ -343,31 +558,36 @@ export class FirstPersonViewmodels {
 
     this.rigRoot.position.set(bobX + this.swayX, -bobY + this.swayY, 0);
 
-    // Reset rightHandPivot transforms before applying swing / aim states
     this.rightHandPivot.position.set(0, 0, 0);
     this.rightHandPivot.rotation.set(0, 0, 0);
 
     // Spear throw ready pose when holding RMB
     if (player.equippedWeapon === 'spear' && aimHoldAmount > 0.02 && this.swingProgress === 0) {
-      this.rightHandPivot.position.set(0.06 * aimHoldAmount, 0.19 * aimHoldAmount, 0.16 * aimHoldAmount);
+      this.rightHandPivot.position.set(
+        0.06 * aimHoldAmount,
+        0.19 * aimHoldAmount,
+        0.16 * aimHoldAmount
+      );
       this.rightHandPivot.rotation.set(0.28 * aimHoldAmount, 0, -0.15 * aimHoldAmount);
     }
 
-    // Bowstring draw animation
+    // Bowstring, Feathered Arrow & Right Draw-Hand animation
     if (player.equippedWeapon === 'bow') {
       const hasArrow = inv.arrows > 0;
       this.bowArrowMesh.visible = hasArrow;
-      const pullZ = -0.54 + aimHoldAmount * 0.24;
+      const pullZ = -0.53 + aimHoldAmount * 0.25;
       const sPos = this.bowStringLine.geometry.attributes.position as THREE.BufferAttribute;
-      sPos.setXYZ(1, -0.07, -0.15, pullZ);
+      sPos.setXYZ(1, -0.07, -0.14, pullZ);
       sPos.needsUpdate = true;
-      this.bowArrowMesh.position.z = -0.52 + aimHoldAmount * 0.24;
+      this.bowArrowMesh.position.z = -0.52 + aimHoldAmount * 0.25;
+      this.bowRightDrawHand.visible = hasArrow || aimHoldAmount > 0.02;
+      this.bowRightDrawHand.position.set(-0.04, -0.14, pullZ + 0.07);
       this.rightHandPivot.position.x = aimHoldAmount * 0.07;
     }
 
     // Fishing rod tension bend
     if (player.equippedWeapon === 'rod') {
-      const bend = fishing.phase === 'reeling' ? (fishing.tension / 100) * 0.36 : 0;
+      const bend = fishing.phase === 'reeling' ? (fishing.tension / 100) * 0.38 : 0;
       this.rodFlexGroup.rotation.x = -bend + Math.sin(elapsed * 18) * (bend * 0.18);
     }
 
@@ -379,22 +599,28 @@ export class FirstPersonViewmodels {
       } else {
         const p = this.swingProgress;
         if (this.swingType === 'chop') {
-          // Windup (0..0.28) -> Heavy Diagonal Cleave (0.28..0.62) -> Recover (0.62..1)
           if (p < 0.28) {
             const k = p / 0.28;
             this.rightHandPivot.rotation.set(0.45 * k, -0.2 * k, -0.35 * k);
             this.rightHandPivot.position.set(0.05 * k, 0.12 * k, 0.06 * k);
           } else if (p < 0.65) {
             const k = (p - 0.28) / 0.37;
-            this.rightHandPivot.rotation.set(0.45 - 1.35 * k, -0.2 + 0.55 * k, -0.35 + 0.75 * k);
-            this.rightHandPivot.position.set(0.05 - 0.16 * k, 0.12 - 0.24 * k, 0.06 - 0.22 * k);
+            this.rightHandPivot.rotation.set(
+              0.45 - 1.35 * k,
+              -0.2 + 0.55 * k,
+              -0.35 + 0.75 * k
+            );
+            this.rightHandPivot.position.set(
+              0.05 - 0.16 * k,
+              0.12 - 0.24 * k,
+              0.06 - 0.22 * k
+            );
           } else {
             const k = 1 - (p - 0.65) / 0.35;
             this.rightHandPivot.rotation.set(-0.9 * k, 0.35 * k, 0.4 * k);
             this.rightHandPivot.position.set(-0.11 * k, -0.12 * k, -0.16 * k);
           }
         } else {
-          // Forward Spear Thrust / Throw
           const thrust = Math.sin(p * Math.PI);
           this.rightHandPivot.position.set(-0.04 * thrust, 0.04 * thrust, -0.44 * thrust);
           this.rightHandPivot.rotation.x = -0.18 * thrust;

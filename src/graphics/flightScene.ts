@@ -56,10 +56,27 @@ export class FlightIntroRenderer {
       metalness: 0.2,
     });
 
-    // Dashboard glareshield
+    // Dashboard glareshield + Throttle Quadrant + Co-Pilot Seat
     const dash = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.58, 0.75), darkTrim);
     dash.position.set(0.32, -0.54, -0.92);
     this.cockpitGroup.add(dash);
+
+    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 0.54), darkTrim);
+    pedestal.position.set(0.36, -0.68, -0.52);
+    this.cockpitGroup.add(pedestal);
+    for (const lx of [0.31, 0.41]) {
+      const leverShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.18, 6), cabinWall);
+      leverShaft.position.set(lx, -0.42, -0.52);
+      leverShaft.rotation.x = -0.35;
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.05, 8), darkTrim);
+      knob.rotation.z = Math.PI * 0.5;
+      knob.position.set(lx, -0.34, -0.55);
+      this.cockpitGroup.add(leverShaft, knob);
+    }
+
+    const copilotSeat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.85, 0.14), cabinWall);
+    copilotSeat.position.set(0.72, -0.35, 0.18);
+    this.cockpitGroup.add(copilotSeat);
 
     // Avionics display screen
     const pfdScreen = new THREE.Mesh(

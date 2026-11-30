@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BiomeKind } from '../types';
 import { clamp, fbm2D, lerp } from '../math/prng';
+import type { ProceduralTextureSet } from '../graphics/textures';
 
 export const WATER_LEVEL = 0.0;
 export const ISLAND_RADIUS = 148.0;
@@ -138,23 +139,24 @@ export function clampToPlayableWorld(x: number, z: number): { x: number; z: numb
 }
 
 /**
- * Generates high-detail vertex-colored island mesh geometry.
+ * Generates high-detail vertex-colored island mesh geometry with canopy & gully ambient darkening.
  */
-export function createIslandTerrainGeometry(size = 420, segments = 220): THREE.BufferGeometry {
+export function createIslandTerrainGeometry(size = 420, segments = 256): THREE.BufferGeometry {
   const geom = new THREE.PlaneGeometry(size, size, segments, segments);
   geom.rotateX(-Math.PI / 2);
 
   const pos = geom.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
 
-  const wetSand = new THREE.Color(0x52493b);
-  const drySand = new THREE.Color(0x8e8068);
-  const coastalGrass = new THREE.Color(0x3a482c);
-  const darkForest = new THREE.Color(0x23311d);
-  const pineNeedle = new THREE.Color(0x2d281f);
-  const granite = new THREE.Color(0x4d5154);
-  const seaFloor = new THREE.Color(0x1f3033);
-  const scorch = new THREE.Color(0x1b1918);
+  const wetSand = new THREE.Color(0x4b4236);
+  const drySand = new THREE.Color(0x94866e);
+  const shellDrift = new THREE.Color(0xa69980);
+  const coastalGrass = new THREE.Color(0x364728);
+  const darkForestMoss = new THREE.Color(0x1f2f1a);
+  const pineHumus = new THREE.Color(0x2b241a);
+  const granite = new THREE.Color(0x52575c);
+  const seaFloor = new THREE.Color(0x1b2d31);
+  const scorch = new THREE.Color(0x141211);
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -173,28 +175,33 @@ export function createIslandTerrainGeometry(size = 420, segments = 220): THREE.B
     const h = pos.getY(i);
     const ny = norm.getY(i);
     const slope = 1 - ny;
-    const nVal = fbm2D(x * 0.11, z * 0.11, 2, 2.0, 0.5, 3301) * 0.5 + 0.5;
+    const nVal = fbm2D(x * 0.11, z * 0.11, 3, 2.05, 0.52, 3301) * 0.5 + 0.5;
+    const patchVal = fbm2D(x * 0.038, z * 0.038, 2, 2.1, 0.5, 4903) * 0.5 + 0.5;
 
     if (h < -0.5) {
       tmp.copy(seaFloor).lerp(wetSand, clamp((h + 3.5) / 3.0, 0, 1));
-    } else if (h < 0.75) {
-      tmp.copy(wetSand).lerp(drySand, clamp((h + 0.2) / 0.95, 0, 1));
-    } else if (h < 2.8) {
-      tmp.copy(drySand).lerp(coastalGrass, clamp((h - 1.3) / 1.5, 0, 1));
-    } else if (h < 5.2) {
-      tmp.copy(coastalGrass).lerp(darkForest, clamp((h - 2.8) / 2.4, 0, 1));
+    } else if (h < 0.85) {
+      tmp.copy(wetSand).lerp(drySand, clamp((h + 0.25) / 1.1, 0, 1));
+    } else if (h < 2.85) {
+      tmp.copy(drySand).lerp(shellDrift, patchVal * 0.35);
+      tmp.lerp(coastalGrass, clamp((h - 1.45) / 1.4, 0, 1));
+    } else if (h < 5.4) {
+      tmp.copy(coastalGrass).lerp(darkForestMoss, clamp((h - 2.85) / 2.55, 0, 1));
     } else {
-      tmp.copy(darkForest).lerp(pineNeedle, nVal * 0.58);
+      tmp.copy(darkForestMoss).lerp(pineHumus, clamp(nVal * 0.72, 0, 0.85));
+      // Deep canopy interior ambient occlusion darkening
+      const canopyAo = clamp(1.0 - clamp((h - 5.0) / 9.0, 0, 1) * 0.18 * patchVal, 0.76, 1.0);
+      tmp.multiplyScalar(canopyAo);
     }
 
-    // Steep slopes or high peaks expose grey granite rock
-    const rockMask = clamp((slope - 0.17) * 4.2 + clamp((h - 15.0) / 6.5, 0, 1), 0, 1);
+    // Steep slopes or high peaks expose stratified grey coastal granite
+    const rockMask = clamp((slope - 0.155) * 4.6 + clamp((h - 15.0) / 6.2, 0, 1), 0, 1);
     tmp.lerp(granite, rockMask);
 
-    // Scorched crash furrow around fuselage
-    const crashDist = Math.hypot((x - CRASH_SITE.x) * 0.9, z - CRASH_SITE.z);
-    if (crashDist < 14) {
-      tmp.lerp(scorch, (1 - crashDist / 14) * 0.75);
+    // Scorched crash furrow & soot apron around fuselage
+    const crashDist = Math.hypot((x - CRASH_SITE.x) * 0.88, z - CRASH_SITE.z);
+    if (crashDist < 15.5) {
+      tmp.lerp(scorch, Math.pow(1 - crashDist / 15.5, 1.4) * 0.82);
     }
 
     colors[i * 3] = tmp.r;
@@ -204,4 +211,140 @@ export function createIslandTerrainGeometry(size = 420, segments = 220): THREE.B
 
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return geom;
+}
+
+/**
+ * Creates a PBR terrain material with animated mirror-wet tidal sand and triplanar rock-strata cliffs.
+ */
+export function createRealisticTerrainMaterial(textures: ProceduralTextureSet): {
+  material: THREE.MeshStandardMaterial;
+  updateTime: (elapsed: number) => void;
+} {
+  const sandNormRepeat = textures.sandNormal.clone();
+  sandNormRepeat.wrapS = sandNormRepeat.wrapT = THREE.RepeatWrapping;
+  sandNormRepeat.repeat.set(68, 68);
+  sandNormRepeat.needsUpdate = true;
+
+  const uTime = { value: 0 };
+
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: textures.terrainDetail,
+    normalMap: sandNormRepeat,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughness: 0.9,
+    metalness: 0.04,
+  });
+
+  material.customProgramCacheKey = () => 'castaway_pbr_terrain_v2';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uTime;
+    shader.uniforms.uRockMap = { value: textures.rock };
+    shader.uniforms.uRockNormalMap = { value: textures.rockNormal };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+        `
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */ `
+        #include <begin_vertex>
+        vec4 terrainWP = modelMatrix * vec4(transformed, 1.0);
+        vTerrainWorldPos = terrainWP.xyz;
+        vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+        `
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform float uTime;
+        uniform sampler2D uRockMap;
+        uniform sampler2D uRockNormalMap;
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+        `
+      )
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+        #include <map_fragment>
+
+        float tSlope = 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0);
+        float cliffMask = clamp((tSlope - 0.145) * 5.2 + clamp((vTerrainWorldPos.y - 14.8) / 5.5, 0.0, 1.0), 0.0, 1.0);
+
+        // Animated shoreline wave swash zone (-0.5m .. +1.08m)
+        float swashRunup = 0.72 + sin(vTerrainWorldPos.x * 0.09 + uTime * 1.45 + vTerrainWorldPos.z * 0.04) * 0.24
+                                + cos(vTerrainWorldPos.z * 0.15 - uTime * 1.9) * 0.12;
+        float wetSandMask = (1.0 - smoothstep(-0.18, swashRunup, vTerrainWorldPos.y))
+                          * smoothstep(-1.8, -0.35, vTerrainWorldPos.y)
+                          * (1.0 - cliffMask);
+
+        // Triplanar world-space rock cliff strata (eliminates stretched UVs on steep ridges)
+        if (cliffMask > 0.01) {
+          vec3 triW = pow(abs(vTerrainWorldNormal), vec3(4.0));
+          triW /= max(triW.x + triW.y + triW.z, 0.0001);
+          vec2 uvX = vTerrainWorldPos.zy * 0.14;
+          vec2 uvY = vTerrainWorldPos.xz * 0.14;
+          vec2 uvZ = vTerrainWorldPos.xy * 0.14;
+          vec4 rx = sRGBTransferEOTF(texture2D(uRockMap, uvX));
+          vec4 ry = sRGBTransferEOTF(texture2D(uRockMap, uvY));
+          vec4 rz = sRGBTransferEOTF(texture2D(uRockMap, uvZ));
+          vec3 triRock = rx.rgb * triW.x + ry.rgb * triW.y + rz.rgb * triW.z;
+          float strataBand = 0.86 + 0.14 * sin(vTerrainWorldPos.y * 2.6 + vTerrainWorldPos.x * 0.15);
+          diffuseColor.rgb = mix(diffuseColor.rgb, triRock * strataBand, cliffMask * 0.85);
+        }
+
+        // Darken saturated wet tidal sand where surf washes ashore
+        diffuseColor.rgb *= mix(1.0, 0.52, wetSandMask);
+        `
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `
+        #include <roughnessmap_fragment>
+        // Mirror-wet tidal sand sheen (reflects sky, moonlight & burning fuselage!)
+        roughnessFactor = mix(roughnessFactor, 0.11, wetSandMask);
+        roughnessFactor = mix(roughnessFactor, 0.74, cliffMask * 0.7);
+        `
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+        #ifdef USE_NORMALMAP_TANGENTSPACE
+          vec3 mapN = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+          // Glaze sand ripples smooth when water-saturated; blend craggy triplanar rock normals on cliffs
+          mapN.xy *= mix(1.0, 0.28, wetSandMask);
+          if (cliffMask > 0.02) {
+            vec3 triWN = pow(abs(vTerrainWorldNormal), vec3(4.0));
+            triWN /= max(triWN.x + triWN.y + triWN.z, 0.0001);
+            vec3 rnx = texture2D(uRockNormalMap, vTerrainWorldPos.zy * 0.15).xyz * 2.0 - 1.0;
+            vec3 rny = texture2D(uRockNormalMap, vTerrainWorldPos.xz * 0.15).xyz * 2.0 - 1.0;
+            vec3 rnz = texture2D(uRockNormalMap, vTerrainWorldPos.xy * 0.15).xyz * 2.0 - 1.0;
+            vec3 rockN = normalize(rnx * triWN.x + rny * triWN.y + rnz * triWN.z);
+            mapN = normalize(mix(mapN, rockN, cliffMask * 0.88));
+          }
+          mapN.xy *= normalScale;
+          normal = normalize(tbn * mapN);
+        #else
+          #include <normal_fragment_maps>
+        #endif
+        `
+      );
+  };
+
+  return {
+    material,
+    updateTime: (elapsed: number) => {
+      uTime.value = elapsed;
+    },
+  };
 }

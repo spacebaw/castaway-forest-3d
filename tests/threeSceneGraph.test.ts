@@ -3,12 +3,17 @@ import html from '../index.html?raw';
 import mainSrc from '../src/main.ts?raw';
 import hudSrc from '../src/ui/hud.ts?raw';
 import * as THREE from 'three';
-import { createIslandTerrainGeometry, PLAYER_CRASH_SPAWN, CRASH_SITE } from '../src/world/terrain';
 import { WaterAndSkySystem } from '../src/graphics/waterSky';
 import { FlightIntroRenderer } from '../src/graphics/flightScene';
 import { IslandWorldRenderer } from '../src/graphics/islandScene';
 import { FirstPersonViewmodels } from '../src/graphics/viewmodels';
-import { ProceduralTextureSet } from '../src/graphics/textures';
+import { createProceduralTextures, ProceduralTextureSet } from '../src/graphics/textures';
+import {
+  createIslandTerrainGeometry,
+  createRealisticTerrainMaterial,
+  PLAYER_CRASH_SPAWN,
+  CRASH_SITE,
+} from '../src/world/terrain';
 import { createFlightIntroState, stepFlightIntro } from '../src/sim/flightIntro';
 import { sampleAtmosphere } from '../src/sim/dayNight';
 import {
@@ -25,13 +30,28 @@ import { createInitialInventory, createInitialPlayerState } from '../src/sim/inv
 function createDummyTextures(): ProceduralTextureSet {
   const mk = () => new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
   return {
-    bark: mk() as unknown as THREE.CanvasTexture,
-    woodEnd: mk() as unknown as THREE.CanvasTexture,
-    fuselageMetal: mk() as unknown as THREE.CanvasTexture,
-    tacticalSteel: mk() as unknown as THREE.CanvasTexture,
-    gloveFabric: mk() as unknown as THREE.CanvasTexture,
-    softParticle: mk() as unknown as THREE.CanvasTexture,
-    terrainDetail: mk() as unknown as THREE.CanvasTexture,
+    bark: mk(),
+    barkNormal: mk(),
+    barkRoughness: mk(),
+    woodEnd: mk(),
+    woodEndNormal: mk(),
+    rock: mk(),
+    rockNormal: mk(),
+    rockRoughness: mk(),
+    sandNormal: mk(),
+    pineBough: mk(),
+    palmFrond: mk(),
+    fernFrond: mk(),
+    grassTuft: mk(),
+    fuselageMetal: mk(),
+    metalNormal: mk(),
+    tacticalSteel: mk(),
+    gloveFabric: mk(),
+    gloveNormal: mk(),
+    hideFur: mk(),
+    fishScales: mk(),
+    softParticle: mk(),
+    terrainDetail: mk(),
   };
 }
 
@@ -268,6 +288,61 @@ describe('Three.js Right-Handed Coordinate & Scene Graph Verification', () => {
     const alignment = Math.abs(worldAxis.x * tree.fallDirX + worldAxis.z * tree.fallDirZ);
     expect(alignment).toBeGreaterThan(0.99);
 
+    islandVis.dispose();
+  });
+
+  it('verifies Option C PBR textures, 4500+ undergrowth instances, triplanar/wet-sand shader, and realistic 3D objects', () => {
+    const tex = createProceduralTextures();
+    expect(tex.barkNormal.image.width).toBe(256);
+    expect(tex.rockNormal.image.width).toBe(256);
+    expect(tex.pineBough.image.width).toBe(256);
+    expect(tex.palmFrond.image.width).toBe(256);
+    expect(tex.fernFrond.image.height).toBe(256);
+    expect(tex.grassTuft.image.width).toBe(128);
+
+    // Verify PBR wet-sand & triplanar cliff shader onBeforeCompile expands cleanly
+    const terrainSetup = createRealisticTerrainMaterial(tex);
+    const mockShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: THREE.ShaderLib.standard.vertexShader,
+      fragmentShader: THREE.ShaderLib.standard.fragmentShader,
+    };
+    terrainSetup.material.onBeforeCompile(mockShader as never, {} as never);
+    terrainSetup.updateTime(4.2);
+    expect(mockShader.uniforms.uTime.value).toBe(4.2);
+    expect(mockShader.fragmentShader).toContain('wetSandMask');
+    expect(mockShader.fragmentShader).toContain('uRockNormalMap');
+    const baseExpanded = THREE.ShaderLib.standard.fragmentShader.replace(
+      /#include <(\w+)>/g,
+      (_, chunk: string) => (THREE.ShaderChunk as Record<string, string>)[chunk] ?? `MISSING_${chunk}`
+    );
+    const expandedFrag = mockShader.fragmentShader.replace(
+      /#include <(\w+)>/g,
+      (_, chunk: string) => (THREE.ShaderChunk as Record<string, string>)[chunk] ?? `MISSING_${chunk}`
+    );
+    expect(expandedFrag).not.toContain('MISSING_');
+    const baseBraceDelta =
+      (baseExpanded.match(/\{/g) ?? []).length - (baseExpanded.match(/\}/g) ?? []).length;
+    const modBraceDelta =
+      (expandedFrag.match(/\{/g) ?? []).length - (expandedFrag.match(/\}/g) ?? []).length;
+    expect(modBraceDelta).toBe(baseBraceDelta);
+
+    // Verify 4,500+ undergrowth instances and all realistic structures/creatures build cleanly
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+    const islandVis = new IslandWorldRenderer(world, tex);
+    expect(islandVis.getUndergrowthCount()).toBeGreaterThan(4500);
+
+    for (const kind of ['campfire', 'shelter', 'stakes', 'torch_post'] as const) {
+      const s = placeBlueprint(world, kind, 2 + world.structures.length * 3, 106, 0).structure!;
+      s.complete = true;
+      s.lit = kind === 'campfire' || kind === 'torch_post';
+    }
+    spawnStalkerNearPlayer(world, player, 'stalker', 'stalking_treeline');
+    spawnStalkerNearPlayer(world, player, 'pale_brute', 'charging');
+    islandVis.update(world, player, null, 6.0, 0.016, sampleAtmosphere(19.0));
+    expect(inv.sticks).toBeGreaterThanOrEqual(0);
     islandVis.dispose();
   });
 

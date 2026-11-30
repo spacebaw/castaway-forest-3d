@@ -14,11 +14,12 @@ export class WaterAndSkySystem {
   private readonly moonMesh: THREE.Mesh;
 
   constructor(scene: THREE.Scene) {
-    // 1. Atmospheric Gradient Sky Dome
+    // 1. Atmospheric Gradient Sky Dome with Rayleigh Horizon Haze & Cloud Wisps
     this.skyMaterial = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
+        uTime: { value: 0 },
         uTopColor: { value: new THREE.Color(0x274766) },
         uHorizonColor: { value: new THREE.Color(0x7c93a3) },
         uFogColor: { value: new THREE.Color(0x6d818e) },
@@ -35,6 +36,7 @@ export class WaterAndSkySystem {
         }
       `,
       fragmentShader: /* glsl */ `
+        uniform float uTime;
         uniform vec3 uTopColor;
         uniform vec3 uHorizonColor;
         uniform vec3 uFogColor;
@@ -43,14 +45,39 @@ export class WaterAndSkySystem {
         uniform float uSunStrength;
         varying vec3 vWorldDir;
 
+        float skyHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        float skyNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(skyHash(i + vec2(0.0, 0.0)), skyHash(i + vec2(1.0, 0.0)), u.x),
+            mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = clamp(dir.y * 0.85 + 0.12, 0.0001, 1.0);
-          vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.65));
+          vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.62));
+
+          // Subtle high-altitude Pacific NW cirrus / marine cloud wisps
+          if (dir.y > 0.03) {
+            vec2 cloudUv = dir.xz / (dir.y + 0.22) * 1.45 + vec2(uTime * 0.006, -uTime * 0.003);
+            float c1 = skyNoise(cloudUv * 2.1);
+            float c2 = skyNoise(cloudUv * 5.2 + 3.7);
+            float cloudMask = smoothstep(0.46, 0.84, c1 * 0.68 + c2 * 0.32) * smoothstep(0.03, 0.26, dir.y);
+            vec3 cloudTint = mix(uHorizonColor * 1.18, uSunColor * 0.85, 0.35 * uSunStrength);
+            sky = mix(sky, cloudTint, cloudMask * 0.28);
+          }
 
           float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0001);
-          sky += uSunColor * pow(sunAmt, 12.0) * 0.32 * uSunStrength;
-          sky += uSunColor * pow(sunAmt, 240.0) * 1.45 * uSunStrength;
+          sky += uSunColor * pow(sunAmt, 10.0) * 0.36 * uSunStrength;
+          sky += uSunColor * pow(sunAmt, 260.0) * 1.85 * uSunStrength;
 
           gl_FragColor = vec4(sky, 1.0);
           #include <tonemapping_fragment>
@@ -68,11 +95,11 @@ export class WaterAndSkySystem {
     this.group.add(this.skyDome);
 
     // 2. Night Starfield + Pale Moon
-    const starCount = 950;
+    const starCount = 1150;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(Math.random() * 0.88 + 0.08); // Upper hemisphere
+      const phi = Math.acos(Math.random() * 0.88 + 0.08);
       const r = 820;
       starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       starPos[i * 3 + 1] = r * Math.cos(phi);
@@ -82,7 +109,7 @@ export class WaterAndSkySystem {
     starGeom.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
     const starMat = new THREE.PointsMaterial({
       color: 0xdbe9ff,
-      size: 2.3,
+      size: 2.2,
       transparent: true,
       opacity: 0,
       fog: false,
@@ -92,14 +119,14 @@ export class WaterAndSkySystem {
     this.group.add(this.stars);
 
     this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(18, 16, 16),
-      new THREE.MeshBasicMaterial({ color: 0xdbe8fa, fog: false })
+      new THREE.SphereGeometry(18, 20, 20),
+      new THREE.MeshBasicMaterial({ color: 0xe6f0ff, fog: false })
     );
     this.group.add(this.moonMesh);
 
-    // 3. Dynamic Ocean Mesh with Precomputed Seafloor Depth Attribute for Surf Foam!
+    // 3. Dynamic Ocean Mesh with Precomputed Seafloor Depth Attribute for Multi-Band Surf!
     const oceanSize = 1100;
-    const oceanSegs = 200;
+    const oceanSegs = 230;
     const waterGeom = new THREE.PlaneGeometry(oceanSize, oceanSize, oceanSegs, oceanSegs);
     waterGeom.rotateX(-Math.PI / 2);
     const wPos = waterGeom.attributes.position as THREE.BufferAttribute;
@@ -134,18 +161,23 @@ export class WaterAndSkySystem {
           vDepth = aDepth;
           vec3 p = position;
 
-          float shoreDamp = clamp(aDepth / 2.2, 0.12, 1.0);
-          float w1 = sin(p.x * 0.09 + uTime * 1.45 + p.z * 0.04) * 0.22;
-          float w2 = cos(p.z * 0.13 - uTime * 1.85 - p.x * 0.06) * 0.16;
-          float w3 = sin((p.x + p.z) * 0.24 + uTime * 2.6) * 0.07;
+          float shoreDamp = clamp(aDepth / 2.1, 0.14, 1.0);
+          float shoalSteepen = 1.0 + (1.0 - smoothstep(0.2, 2.8, abs(aDepth - 1.1))) * 0.42;
 
-          p.y += (w1 + w2 + w3) * shoreDamp;
-          vWaveCrest = (w1 + w2 + w3);
+          float w1 = sin(p.x * 0.09 + uTime * 1.45 + p.z * 0.04) * 0.24 * shoalSteepen;
+          float w2 = cos(p.z * 0.13 - uTime * 1.85 - p.x * 0.06) * 0.17;
+          float w3 = sin((p.x + p.z) * 0.24 + uTime * 2.6) * 0.08;
+          float w4 = cos((p.x - p.z * 1.3) * 0.42 - uTime * 3.1) * 0.035;
 
-          // Approximate perturbed wave normal
-          float nx = -0.09 * cos(p.x * 0.09 + uTime * 1.45 + p.z * 0.04) * 0.22 * shoreDamp;
-          float nz =  0.13 * sin(p.z * 0.13 - uTime * 1.85 - p.x * 0.06) * 0.16 * shoreDamp;
-          vNormal = normalize(vec3(nx * 3.2, 1.0, nz * 3.2));
+          float hDisp = (w1 + w2 + w3 + w4) * shoreDamp;
+          p.y += hDisp;
+          vWaveCrest = w1 + w2 + w3;
+
+          float nx = (-0.09 * cos(p.x * 0.09 + uTime * 1.45 + p.z * 0.04) * 0.24 * shoalSteepen
+                     - 0.24 * cos((p.x + p.z) * 0.24 + uTime * 2.6) * 0.08) * shoreDamp;
+          float nz = ( 0.13 * sin(p.z * 0.13 - uTime * 1.85 - p.x * 0.06) * 0.17
+                     - 0.24 * cos((p.x + p.z) * 0.24 + uTime * 2.6) * 0.08) * shoreDamp;
+          vNormal = normalize(vec3(nx * 3.6, 1.0, nz * 3.6));
 
           vec4 wp = modelMatrix * vec4(p, 1.0);
           vWorldPos = wp.xyz;
@@ -169,37 +201,50 @@ export class WaterAndSkySystem {
           vec3 viewVec = normalize(cameraPosition - vWorldPos);
           float dist = length(cameraPosition - vWorldPos);
 
-          // High-detail normal ripple
-          vec3 n = normalize(vNormal + vec3(
-            sin(vWorldPos.x * 0.9 + uTime * 2.4) * 0.06,
-            0.0,
-            cos(vWorldPos.z * 1.1 - uTime * 2.1) * 0.06
-          ));
+          // Multi-scale wind chop normal detail
+          float r1 = sin(vWorldPos.x * 0.95 + uTime * 2.3 + vWorldPos.z * 0.35) * 0.055;
+          float r2 = cos(vWorldPos.z * 1.35 - uTime * 2.0 - vWorldPos.x * 0.42) * 0.055;
+          float r3 = sin((vWorldPos.x - vWorldPos.z) * 3.1 + uTime * 3.8) * 0.024;
+          vec3 n = normalize(vNormal + vec3(r1 + r3, 0.0, r2 - r3));
 
-          vec3 shallowCol = vec3(0.10, 0.27, 0.29);
-          vec3 deepCol = vec3(0.02, 0.06, 0.10);
-          float depthFactor = clamp(vDepth / 5.5, 0.0, 1.0);
-          vec3 waterCol = mix(shallowCol, deepCol, depthFactor);
+          // Turquoise-jade reef shallows -> cold North Atlantic abyssal slate
+          vec3 reefGlow = vec3(0.09, 0.29, 0.30);
+          vec3 midCol = vec3(0.04, 0.14, 0.19);
+          vec3 deepCol = vec3(0.014, 0.048, 0.088);
+          float dShallow = clamp(vDepth / 2.2, 0.0, 1.0);
+          float dDeep = clamp((vDepth - 1.6) / 6.5, 0.0, 1.0);
+          vec3 waterCol = mix(mix(reefGlow, midCol, dShallow), deepCol, dDeep);
 
-          // Fresnel sky reflection
+          // Subsurface wave-crest translucency when backlit by low sun
+          float backLight = pow(max(dot(viewVec, -normalize(uSunDir)), 0.0001), 3.0);
+          waterCol += vec3(0.05, 0.20, 0.18) * backLight * clamp(vWaveCrest + 0.25, 0.0, 1.0) * 0.55;
+
+          // Schlick Fresnel sky reflection
           float ndv = clamp(dot(viewVec, n), 0.0, 1.0);
-          float fresnel = pow(max(1.0 - ndv, 0.0001), 4.0);
-          waterCol = mix(waterCol, uSkyColor * 0.65, clamp(fresnel * 0.78, 0.0, 0.8));
+          float fresnel = pow(max(1.0 - ndv, 0.0001), 4.2);
+          waterCol = mix(waterCol, uSkyColor * 0.72, clamp(fresnel * 0.84, 0.0, 0.86));
 
-          // Specular sun/moon glints on ocean chop
+          // Crisp HDR specular sun/moon glints on chop
           vec3 sumV = normalize(uSunDir) + viewVec;
           vec3 halfV = length(sumV) > 0.001 ? normalize(sumV) : vec3(0.0, 1.0, 0.0);
-          float spec = pow(max(dot(n, halfV), 0.0001), 96.0);
-          waterCol += uLightColor * spec * 1.15;
+          float specTight = pow(max(dot(n, halfV), 0.0001), 160.0);
+          float specBroad = pow(max(dot(n, halfV), 0.0001), 28.0);
+          waterCol += uLightColor * (specTight * 1.75 + specBroad * 0.16);
 
-          // Animated shoreline surf foam where depth is 0..1.65m
-          float surfZone = 1.0 - smoothstep(0.0, 1.85, abs(vDepth - 0.45));
-          float surfBands = sin(vDepth * 7.5 - uTime * 3.1 + sin(vWorldPos.x * 0.22 + vWorldPos.z * 0.22) * 2.0);
-          float foam = surfZone * smoothstep(0.25, 0.85, surfBands) * 0.82;
-          foam += smoothstep(0.26, 0.42, vWaveCrest) * 0.18;
-          waterCol = mix(waterCol, vec3(0.82, 0.88, 0.90), clamp(foam, 0.0, 0.88));
+          // 3-Band Breaking Shoreline Surf + Receding Lace + Offshore Whitecaps
+          float warp = sin(vWorldPos.x * 0.21 + vWorldPos.z * 0.19) * 1.7
+                     + cos(vWorldPos.x * 0.53 - vWorldPos.z * 0.47) * 0.65;
+          float surfZone = 1.0 - smoothstep(0.0, 2.45, abs(vDepth - 0.58));
+          float primaryBreak = smoothstep(0.28, 0.86, sin(vDepth * 6.8 - uTime * 3.15 + warp));
+          float secondaryLace = smoothstep(0.45, 0.92, sin(vDepth * 13.5 - uTime * 2.1 - warp * 1.4)) * 0.55;
+          float swashLip = 1.0 - smoothstep(0.0, 0.28, abs(vDepth - 0.08));
+          float whitecaps = smoothstep(0.25, 0.44, vWaveCrest + r3 * 1.8) * 0.28;
 
-          float alpha = clamp(0.66 + depthFactor * 0.32 + foam * 0.35, 0.0, 0.97);
+          float foam = clamp(surfZone * (primaryBreak * 0.85 + secondaryLace) + swashLip * 0.65 + whitecaps, 0.0, 0.96);
+          vec3 foamLit = mix(vec3(0.76, 0.83, 0.86), uLightColor * 0.42 + vec3(0.62, 0.66, 0.68), 0.55);
+          waterCol = mix(waterCol, foamLit, foam);
+
+          float alpha = clamp(0.62 + dShallow * 0.22 + dDeep * 0.14 + foam * 0.36, 0.0, 0.98);
 
           gl_FragColor = vec4(waterCol, alpha);
           #include <tonemapping_fragment>
@@ -224,12 +269,13 @@ export class WaterAndSkySystem {
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 5;
     this.sunLight.shadow.camera.far = 290;
-    const shadowSpan = 72;
+    const shadowSpan = 76;
     this.sunLight.shadow.camera.left = -shadowSpan;
     this.sunLight.shadow.camera.right = shadowSpan;
     this.sunLight.shadow.camera.top = shadowSpan;
     this.sunLight.shadow.camera.bottom = -shadowSpan;
-    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
@@ -257,6 +303,7 @@ export class WaterAndSkySystem {
     focusZ: number
   ): void {
     this.waterMaterial.uniforms.uTime.value = elapsed;
+    this.skyMaterial.uniforms.uTime.value = elapsed;
     this.skyDome.position.set(focusX, 0, focusZ);
     this.stars.position.set(focusX, 0, focusZ);
 
@@ -295,7 +342,7 @@ export class WaterAndSkySystem {
     this.skyMaterial.uniforms.uSunColor.value.setHex(atmos.sunColorHex);
     this.skyMaterial.uniforms.uSunStrength.value = isMoonActive ? 0.25 : 1.0;
 
-    (this.stars.material as THREE.PointsMaterial).opacity = atmos.starVisibility * 0.85;
+    (this.stars.material as THREE.PointsMaterial).opacity = atmos.starVisibility * 0.88;
     this.moonMesh.visible = atmos.starVisibility > 0.15;
     this.moonMesh.position.set(focusX + dir.x * 760, dir.y * 760, focusZ + dir.z * 760);
 

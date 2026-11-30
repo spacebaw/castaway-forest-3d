@@ -3,7 +3,6 @@ import {
   InventoryState,
   PlayerState,
   ResourceId,
-  WeaponId,
 } from '../types';
 import { clamp } from '../math/prng';
 import { getTerrainHeight, PLAYER_CRASH_SPAWN } from '../world/terrain';

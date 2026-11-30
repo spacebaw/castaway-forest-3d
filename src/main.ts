@@ -5,6 +5,7 @@ import { WaterAndSkySystem } from './graphics/waterSky';
 import { FlightIntroRenderer } from './graphics/flightScene';
 import { IslandWorldRenderer } from './graphics/islandScene';
 import { FirstPersonViewmodels } from './graphics/viewmodels';
+import { PostProcessingPipeline } from './graphics/postProcessing';
 import { SoundEngine } from './audio/soundEngine';
 import { TacticalHud } from './ui/hud';
 import {
@@ -62,6 +63,7 @@ export class CastawayGame {
   private readonly flightRenderer: FlightIntroRenderer;
   private islandRenderer: IslandWorldRenderer;
   private readonly viewmodels: FirstPersonViewmodels;
+  private readonly postFx: PostProcessingPipeline;
   private readonly textures = createProceduralTextures();
 
   public phase: GamePhase = 'title';
@@ -126,6 +128,15 @@ export class CastawayGame {
     this.scene.add(this.islandRenderer.root);
 
     this.viewmodels = new FirstPersonViewmodels(this.camera, this.textures);
+    this.postFx = new PostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.viewmodels.vmScene,
+      this.viewmodels.vmCamera,
+      window.innerWidth,
+      window.innerHeight
+    );
 
     this.setPhase('title');
     this.bindEvents();
@@ -219,6 +230,7 @@ export class CastawayGame {
       this.camera.updateProjectionMatrix();
       this.viewmodels.resize(w / h);
       this.renderer.setSize(w, h);
+      this.postFx.resize(w, h);
     });
 
     document.getElementById('btn-start-flight')!.addEventListener('click', () => {
@@ -289,6 +301,10 @@ export class CastawayGame {
     });
     document.getElementById('slot-build')!.addEventListener('click', () => {
       this.toggleBuildMode();
+    });
+    document.getElementById('slot-fx')!.addEventListener('click', () => {
+      this.postFx.enabled = !this.postFx.enabled;
+      this.hud.showToast(`HDR Post-Processing: ${this.postFx.enabled ? 'ENABLED' : 'OFF (Performance)'}`);
     });
 
     document.querySelectorAll<HTMLElement>('.bp-btn').forEach((btn) => {
@@ -408,6 +424,10 @@ export class CastawayGame {
       if (code === 'KeyM') {
         this.gpsZoomed = !this.gpsZoomed;
         this.hud.setGpsZoomed(this.gpsZoomed);
+      }
+      if (code === 'KeyP') {
+        this.postFx.enabled = !this.postFx.enabled;
+        this.hud.showToast(`HDR Post-Processing: ${this.postFx.enabled ? 'ENABLED' : 'OFF (Performance)'}`);
       }
       if (code === 'KeyF') {
         const res = consumeProvision(this.inv, this.player);
@@ -950,7 +970,7 @@ export class CastawayGame {
         ? this.viewmodels.getWorldRodTip(this.camera)
         : null;
 
-    this.islandRenderer.update(this.world, this.player, rodTip, this.elapsed, dt);
+    this.islandRenderer.update(this.world, this.player, rodTip, this.elapsed, dt, atmos);
     this.viewmodels.update(
       this.player,
       this.inv,
@@ -965,7 +985,8 @@ export class CastawayGame {
       this.world,
       this.dayNight,
       this.activeBlueprint,
-      dt
+      dt,
+      this.postFx.enabled
     );
   }
 
@@ -976,11 +997,10 @@ export class CastawayGame {
     this.lastTime = now;
 
     this.step(dt);
-    this.renderer.render(this.scene, this.camera);
-
-    if (this.phase === 'survival' || this.phase === 'crash_wakeup') {
-      this.viewmodels.renderOverlay(this.renderer);
-    }
+    const showViewmodels = this.phase === 'survival' || this.phase === 'crash_wakeup';
+    this.postFx.render(this.renderer, this.scene, this.camera, showViewmodels, () =>
+      this.viewmodels.renderOverlay(this.renderer)
+    );
   };
 }
 

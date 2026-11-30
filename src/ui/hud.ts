@@ -177,7 +177,8 @@ export class TacticalHud {
     world: WorldSimState,
     dayNight: DayNightState,
     activeBlueprint: BlueprintKind | null,
-    dt: number
+    dt: number,
+    postFxEnabled = true
   ): void {
     // Timers
     if (this.toastTimer > 0) {
@@ -257,6 +258,7 @@ export class TacticalHud {
     document.getElementById('hud-food')!.textContent = String(totalFood);
     document.getElementById('slot-light')!.classList.toggle('active', player.flashlightOn);
     document.getElementById('slot-build')!.classList.toggle('active', activeBlueprint !== null);
+    document.getElementById('slot-fx')!.classList.toggle('active', postFxEnabled);
 
     // Blueprint Bar
     this.buildBar.classList.toggle('hidden', activeBlueprint === null);
