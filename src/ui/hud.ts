@@ -18,7 +18,7 @@ import {
   CRAFTING_RECIPES,
   MAX_CARRIED_LOGS,
 } from '../sim/inventoryCrafting';
-import { CRASH_SITE, getTerrainHeight, WATER_LEVEL } from '../world/terrain';
+import { BUNKER_SITE, CRASH_SITE, getTerrainHeight, WATER_LEVEL } from '../world/terrain';
 
 export class TacticalHud {
   private readonly titleScreen = document.getElementById('title-screen')!;
@@ -264,6 +264,7 @@ export class TacticalHud {
       el.classList.toggle('locked', !inv.unlockedWeapons[w]);
     });
     document.getElementById('hud-arrows')!.textContent = String(inv.arrows);
+    document.getElementById('hud-flares')!.textContent = String(inv.flares);
     const totalFood = inv.cooked_fish + inv.cooked_meat + inv.ration + inv.medkit;
     document.getElementById('hud-food')!.textContent = String(totalFood);
     document.getElementById('slot-light')!.classList.toggle('active', player.flashlightOn);
@@ -412,6 +413,29 @@ export class TacticalHud {
     ctx.arc(fx, fz, 4, 0, Math.PI * 2);
     ctx.stroke();
 
+    // Coastal Munitions Bunker Marker (Flare Gun + Heavy Armor!)
+    const [bx, bz] = toPx(BUNKER_SITE.x, BUNKER_SITE.z);
+    ctx.fillStyle = '#ffe066';
+    ctx.beginPath();
+    ctx.moveTo(bx, bz - 5);
+    ctx.lineTo(bx + 4.5, bz);
+    ctx.lineTo(bx, bz + 5);
+    ctx.lineTo(bx - 4.5, bz);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffe066';
+    ctx.font = 'bold 8px monospace';
+    ctx.fillText('BNK', bx + 6, bz + 3);
+
+    // Active Ground Flares on GPS
+    for (const gf of world.groundFlares) {
+      const [gx, gz] = toPx(gf.x, gf.z);
+      ctx.fillStyle = '#ff4b2b';
+      ctx.beginPath();
+      ctx.arc(gx, gz, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     // Player Built Structures (Campfires & Shelters)
     for (const s of world.structures) {
       const [sx, sz] = toPx(s.x, s.z);
@@ -475,6 +499,7 @@ export class TacticalHud {
       ['Pine Resin', inv.resin],
       ['Mutant Bones', inv.bones],
       ['Stone Arrows', inv.arrows],
+      ['26.5mm Flares', inv.flares],
       ['Raw Fish', inv.raw_fish],
       ['Roasted Fish', inv.cooked_fish],
       ['Raw Game Meat', inv.raw_meat],

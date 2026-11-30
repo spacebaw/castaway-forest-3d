@@ -6,7 +6,12 @@ import {
   WildlifeEntity,
 } from '../types';
 import { WorldSimState } from '../sim/worldEntities';
-import { CRASH_SITE, getTerrainHeight, WATER_LEVEL } from '../world/terrain';
+import {
+  BUNKER_SITE,
+  CRASH_SITE,
+  getTerrainHeight,
+  WATER_LEVEL,
+} from '../world/terrain';
 import { createRng, fbm2D } from '../math/prng';
 import { ProceduralTextureSet } from './textures';
 
@@ -621,8 +626,15 @@ export function createRealisticDropMesh(
     g.add(weaponPivot);
   } else if (d.kind === 'luggage') {
     const isAxeCase = Boolean(d.luggageContents?.unlockAxe);
+    const isFlareCase = Boolean(d.luggageContents?.unlockFlareGun);
     const hasMedkit = Boolean(d.luggageContents?.medkit);
-    const caseColor = isAxeCase ? 0xd96814 : hasMedkit ? 0x9e2820 : 0x364037;
+    const caseColor = isAxeCase
+      ? 0xd96814
+      : isFlareCase
+      ? 0xc92c1d
+      : hasMedkit
+      ? 0x9e2820
+      : 0x364037;
     const caseMat = new THREE.MeshStandardMaterial({
       color: caseColor,
       normalMap: mats.steelMat.normalMap,
@@ -667,6 +679,29 @@ export function createRealisticDropMesh(
       const miniHead = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.028, 0.18), mats.steelMat);
       miniHead.position.set(0.21, 0.26, 0.02);
       g.add(miniHaft, miniHead);
+    } else if (isFlareCase) {
+      // Visible 26.5mm Orange Flare Pistol + Crimson Magnesium Shells nestled in foam!
+      const orangeGunMat = new THREE.MeshStandardMaterial({
+        color: 0xf05a1a,
+        roughness: 0.36,
+        metalness: 0.25,
+      });
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.03, 0.26, 10), orangeGunMat);
+      barrel.rotation.z = Math.PI * 0.5;
+      barrel.position.set(-0.08, 0.265, -0.02);
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.03, 0.12), mats.steelMat);
+      grip.position.set(-0.18, 0.26, 0.05);
+      grip.rotation.y = 0.28;
+      g.add(barrel, grip);
+      for (let s = 0; s < 4; s++) {
+        const shell = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.016, 0.016, 0.085, 8),
+          new THREE.MeshStandardMaterial({ color: 0xd92018, roughness: 0.4 })
+        );
+        shell.rotation.x = Math.PI * 0.5;
+        shell.position.set(0.14 + s * 0.052, 0.262, 0.02);
+        g.add(shell);
+      }
     } else if (hasMedkit) {
       const pouch = new THREE.Mesh(
         new THREE.BoxGeometry(0.28, 0.08, 0.22),
@@ -1599,4 +1634,154 @@ export function createRealisticStalkerMesh(
     fireMesh,
     bodyMat,
   };
+}
+
+/**
+ * Builds the weathered reinforced-concrete Coastal WWII / Research Bunker at BUNKER_SITE (marked on GPS!).
+ */
+export function buildCoastalBunker(
+  mats: SharedObjectMaterials
+): { group: THREE.Group; bunkerLight: THREE.PointLight } {
+  const g = new THREE.Group();
+  const groundY = getTerrainHeight(BUNKER_SITE.x, BUNKER_SITE.z);
+
+  const concreteMat = new THREE.MeshStandardMaterial({
+    map: mats.stoneMat.map,
+    normalMap: mats.stoneMat.normalMap,
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    color: 0x626764,
+    roughness: 0.92,
+  });
+  const rustSteelMat = new THREE.MeshStandardMaterial({
+    map: mats.steelMat.map,
+    normalMap: mats.steelMat.normalMap,
+    color: 0x4b3328,
+    roughness: 0.62,
+    metalness: 0.72,
+  });
+
+  // Floor pad + Left/Right/Back bunker walls + Sloped overhang blast roof
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.35, 5.4), concreteMat);
+  floor.position.set(0, 0.05, 0.4);
+  floor.receiveShadow = true;
+
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(5.4, 2.7, 0.65), concreteMat);
+  backWall.position.set(0, 1.35, -2.0);
+  backWall.castShadow = true;
+
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.68, 2.7, 4.8), concreteMat);
+  leftWall.position.set(-2.36, 1.35, 0.1);
+  leftWall.castShadow = true;
+
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.68, 2.7, 4.8), concreteMat);
+  rightWall.position.set(2.36, 1.35, 0.1);
+  rightWall.castShadow = true;
+
+  // Front doorway lintel + side piers (leaving 2.1m wide open entrance at z = +2.4)
+  for (const sx of [-1.58, 1.58]) {
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.5, 0.55), concreteMat);
+    pier.position.set(sx, 1.25, 2.4);
+    pier.castShadow = true;
+    g.add(pier);
+  }
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.55, 0.72), concreteMat);
+  lintel.position.set(0, 2.45, 2.45);
+  lintel.castShadow = true;
+
+  const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.48, 5.6), concreteMat);
+  roofSlab.position.set(0, 2.82, 0.25);
+  roofSlab.castShadow = true;
+  roofSlab.receiveShadow = true;
+
+  // Mossy turf cap on bunker roof blending into forest hillside
+  const mossRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(5.6, 0.22, 4.8),
+    new THREE.MeshStandardMaterial({ color: 0x2b4222, roughness: 0.96 })
+  );
+  mossRoof.position.set(0, 3.12, 0.05);
+  g.add(floor, backWall, leftWall, rightWall, lintel, roofSlab, mossRoof);
+
+  // Heavy Rusted Armored Blast Door swung ajar + Locking Wheel
+  const blastDoor = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.08, 0.12), rustSteelMat);
+  blastDoor.position.set(-1.35, 1.12, 2.95);
+  blastDoor.rotation.y = -0.82;
+  blastDoor.castShadow = true;
+  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.025, 6, 12), rustSteelMat);
+  wheel.position.set(0.25, 0, 0.09);
+  blastDoor.add(wheel);
+  g.add(blastDoor);
+
+  // Stacked Sandbag Parapet flanking bunker approach
+  for (const sx of [-2.4, 2.4]) {
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 2; col++) {
+        const bag = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), mats.ropeMat);
+        bag.scale.set(1.45, 0.58, 0.85);
+        bag.position.set(sx + (col - 0.5) * 0.58, 0.22 + row * 0.24, 3.35);
+        bag.castShadow = true;
+        g.add(bag);
+      }
+    }
+  }
+
+  // Flickering Red Emergency Bunker Cage-Light overhead
+  const bulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff3b24 })
+  );
+  bulb.position.set(0, 2.42, 0.9);
+  g.add(bulb);
+
+  const bunkerLight = new THREE.PointLight(0xff2e1c, 3.2, 16);
+  bunkerLight.position.set(0, 2.25, 1.1);
+  g.add(bunkerLight);
+
+  g.position.set(BUNKER_SITE.x, groundY - 0.15, BUNKER_SITE.z);
+  return { group: g, bunkerLight };
+}
+
+/**
+ * Builds a detached tumbling 3D zombie arm or head gib (tasteful dark necrotic cap, teen-rated).
+ */
+export function createDetachedZombieGibMesh(
+  kind: 'arm' | 'head',
+  isBrute: boolean,
+  textures: ProceduralTextureSet
+): THREE.Group {
+  const g = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({
+    map: textures.zombieSkin,
+    normalMap: textures.zombieSkinNormal,
+    color: 0x8a9386,
+    roughness: 0.58,
+  });
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0x4a1112,
+    roughness: 0.35,
+  });
+
+  if (kind === 'head') {
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 10), skinMat);
+    skull.scale.set(0.9, 1.05, 1.05);
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.065, 0.12), skinMat);
+    jaw.position.set(0, -0.09, -0.04);
+    const neckCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 8), capMat);
+    neckCap.position.y = -0.13;
+    g.add(skull, jaw, neckCap);
+  } else {
+    const sleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.062, 0.056, 0.18, 7),
+      new THREE.MeshStandardMaterial({ map: textures.tatteredCloth, color: 0x454e54, roughness: 0.9 })
+    );
+    sleeve.position.y = 0.18;
+    const stump = new THREE.Mesh(new THREE.SphereGeometry(0.055, 7, 7), capMat);
+    stump.position.y = 0.27;
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.034, 0.36, 7), skinMat);
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.085, 0.025), skinMat);
+    hand.position.y = -0.22;
+    g.add(sleeve, stump, forearm, hand);
+  }
+
+  if (isBrute) g.scale.setScalar(1.28);
+  return g;
 }

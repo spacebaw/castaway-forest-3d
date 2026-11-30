@@ -22,6 +22,7 @@ export class FirstPersonViewmodels {
   private bowRightDrawHand!: THREE.Group;
   private rodFlexGroup!: THREE.Group;
   private torchFlameGroup!: THREE.Group;
+  private flareMuzzleFlash!: THREE.Mesh;
   private flashlightBeamCone!: THREE.Mesh;
 
   // Animation state
@@ -30,7 +31,7 @@ export class FirstPersonViewmodels {
   private swayY = 0;
   private swingProgress = 0;
   private swingDuration = 0.38;
-  private swingType: 'chop' | 'jab' | 'throw' | 'shove' = 'chop';
+  private swingType: 'chop' | 'jab' | 'throw' | 'shove' | 'recoil' = 'chop';
   private guardBlend = 0;
 
   constructor(worldCamera: THREE.PerspectiveCamera, textures: ProceduralTextureSet) {
@@ -413,6 +414,70 @@ export class FirstPersonViewmodels {
     this.torchFlameGroup.add(tOuter, tInner);
     torchGroup.add(torchArm, torchStick, torchHead, emberCap, this.torchFlameGroup);
 
+    // 7. 26.5MM SURVIVAL FLARE PISTOL (WITH TRITIUM IRON SIGHTS & MUZZLE FLASH)
+    const flareGunGroup = new THREE.Group();
+    const fgRightArm = makeArm(1, true);
+    fgRightArm.position.set(0.21, -0.24, -0.4);
+    fgRightArm.rotation.set(0.08, -0.06, 0.05);
+
+    const gunRig = new THREE.Group();
+    gunRig.position.set(0.2, -0.15, -0.46);
+
+    const orangePolyMat = new THREE.MeshStandardMaterial({
+      map: textures.tacticalSteel,
+      normalMap: textures.metalNormal,
+      color: 0xf05818,
+      roughness: 0.36,
+      metalness: 0.22,
+    });
+
+    const gripFrame = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.125, 0.048), steelMat);
+    gripFrame.position.set(0, -0.065, 0.03);
+    gripFrame.rotation.x = 0.28;
+
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.058, 0.13), steelMat);
+    receiver.position.set(0, 0.005, -0.015);
+
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.21, 14), orangePolyMat);
+    barrel.rotation.x = Math.PI * 0.5;
+    barrel.position.set(0, 0.018, -0.14);
+
+    const boreHole = new THREE.Mesh(
+      new THREE.CircleGeometry(0.019, 12),
+      new THREE.MeshBasicMaterial({ color: 0x0c0a0a })
+    );
+    boreHole.rotation.y = Math.PI;
+    boreHole.position.set(0, 0.018, -0.246);
+
+    // Luminous green tritium iron sights for crisp [RMB] Aim-Down-Sights!
+    const sightMat = new THREE.MeshBasicMaterial({ color: 0x62ff9c });
+    for (const rx of [-0.011, 0.011]) {
+      const rearDot = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.009, 0.006), sightMat);
+      rearDot.position.set(rx, 0.042, -0.055);
+      gunRig.add(rearDot);
+    }
+    const frontPost = new THREE.Mesh(new THREE.BoxGeometry(0.0045, 0.012, 0.008), sightMat);
+    frontPost.position.set(0, 0.046, -0.232);
+
+    const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.026, 0.022), edgeSteelMat);
+    hammer.position.set(0, 0.038, 0.045);
+    hammer.rotation.x = -0.45;
+
+    this.flareMuzzleFlash = new THREE.Mesh(
+      new THREE.ConeGeometry(0.095, 0.24, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0xff5a24,
+        transparent: true,
+        opacity: 0.9,
+      })
+    );
+    this.flareMuzzleFlash.rotation.x = -Math.PI * 0.5;
+    this.flareMuzzleFlash.position.set(0, 0.018, -0.34);
+    this.flareMuzzleFlash.visible = false;
+
+    gunRig.add(gripFrame, receiver, barrel, boreHole, frontPost, hammer, this.flareMuzzleFlash);
+    flareGunGroup.add(fgRightArm, gunRig);
+
     this.weaponGroups = {
       hands: handsGroup,
       axe: axeGroup,
@@ -420,6 +485,7 @@ export class FirstPersonViewmodels {
       bow: bowGroup,
       rod: rodGroup,
       torch: torchGroup,
+      flare_gun: flareGunGroup,
     };
 
     for (const wg of Object.values(this.weaponGroups)) {
@@ -487,9 +553,10 @@ export class FirstPersonViewmodels {
     worldCamera.add(this.worldTorchLight);
   }
 
-  public triggerSwing(type: 'chop' | 'jab' | 'throw' | 'shove' = 'chop'): void {
+  public triggerSwing(type: 'chop' | 'jab' | 'throw' | 'shove' | 'recoil' = 'chop'): void {
     this.swingType = type;
-    this.swingDuration = type === 'jab' || type === 'shove' ? 0.26 : 0.33;
+    this.swingDuration =
+      type === 'jab' || type === 'shove' ? 0.26 : type === 'recoil' ? 0.32 : 0.33;
     this.swingProgress = 0.001;
   }
 
@@ -531,7 +598,17 @@ export class FirstPersonViewmodels {
     this.worldFlashlight.intensity = player.flashlightOn ? 5.2 : 0;
 
     const holdingTorch = player.equippedWeapon === 'torch';
-    this.worldTorchLight.intensity = holdingTorch
+    const flareFlashActive =
+      player.equippedWeapon === 'flare_gun' &&
+      this.swingType === 'recoil' &&
+      this.swingProgress > 0 &&
+      this.swingProgress < 0.28;
+    if (this.flareMuzzleFlash) {
+      this.flareMuzzleFlash.visible = flareFlashActive;
+    }
+    this.worldTorchLight.intensity = flareFlashActive
+      ? 6.5
+      : holdingTorch
       ? 3.3 + Math.sin(elapsed * 23) * 0.55
       : 0;
     if (holdingTorch) {
@@ -587,6 +664,15 @@ export class FirstPersonViewmodels {
       this.rightHandPivot.rotation.set(0.28 * aimHoldAmount, 0, -0.15 * aimHoldAmount);
     }
 
+    // Call-of-Duty style Aim-Down-Sights (ADS) centering for 26.5mm Flare Pistol when holding [RMB]!
+    if (player.equippedWeapon === 'flare_gun' && aimHoldAmount > 0.01) {
+      this.rightHandPivot.position.set(
+        -0.2 * aimHoldAmount,
+        0.105 * aimHoldAmount,
+        0.09 * aimHoldAmount
+      );
+    }
+
     // Bowstring, Feathered Arrow & Right Draw-Hand animation
     if (player.equippedWeapon === 'bow') {
       const hasArrow = inv.arrows > 0;
@@ -640,6 +726,12 @@ export class FirstPersonViewmodels {
           const bash = Math.sin(p * Math.PI);
           this.rightHandPivot.position.set(-0.16 * bash, 0.09 * bash, -0.36 * bash);
           this.rightHandPivot.rotation.set(0.12 * bash, 0.25 * bash, 0.65 * bash);
+        } else if (this.swingType === 'recoil') {
+          // Punchy 26.5mm flare pistol upward muzzle flip & recovery!
+          const kick = p < 0.22 ? p / 0.22 : 1 - (p - 0.22) / 0.78;
+          this.rightHandPivot.position.z += 0.11 * kick;
+          this.rightHandPivot.position.y += 0.045 * kick;
+          this.rightHandPivot.rotation.x += 0.48 * kick;
         } else {
           const thrust = Math.sin(p * Math.PI);
           this.rightHandPivot.position.set(-0.04 * thrust, 0.04 * thrust, -0.44 * thrust);

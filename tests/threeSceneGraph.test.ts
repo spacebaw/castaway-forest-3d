@@ -218,9 +218,9 @@ describe('Three.js Right-Handed Coordinate & Scene Graph Verification', () => {
     inv.arrows = 4;
     player.flashlightOn = true;
 
-    for (const w of ['hands', 'axe', 'spear', 'bow', 'rod', 'torch'] as const) {
+    for (const w of ['hands', 'axe', 'spear', 'bow', 'rod', 'torch', 'flare_gun'] as const) {
       player.equippedWeapon = w;
-      vm.triggerSwing(w === 'spear' ? 'jab' : 'chop');
+      vm.triggerSwing(w === 'spear' ? 'jab' : w === 'flare_gun' ? 'recoil' : 'chop');
       vm.update(player, inv, world.fishing, 0.75, 3.2, 0.05);
     }
     expect(vm.worldTorchLight.intensity).toBeGreaterThan(2.0);
@@ -343,7 +343,14 @@ describe('Three.js Right-Handed Coordinate & Scene Graph Verification', () => {
       s.lit = kind === 'campfire' || kind === 'torch_post';
     }
     spawnStalkerNearPlayer(world, player, 'stalker', 'stalking_treeline');
-    spawnStalkerNearPlayer(world, player, 'pale_brute', 'charging');
+    const brute = spawnStalkerNearPlayer(world, player, 'pale_brute', 'charging')!;
+    brute.missingLeftArm = true;
+    brute.ragdollTimer = 0.8;
+    world.groundFlares.push({ id: 9999, x: 4, y: 2.2, z: 104, burnRemaining: 15 });
+    islandVis.spawnZombieGibs([
+      { kind: 'arm', x: 3, y: 3.2, z: 104, vx: 2, vy: 3, vz: -1, isBrute: false },
+      { kind: 'head', x: 3.5, y: 3.6, z: 104, vx: -1.5, vy: 3.5, vz: 1, isBrute: true },
+    ]);
     islandVis.update(world, player, null, 6.0, 0.016, sampleAtmosphere(19.0));
     expect(inv.sticks).toBeGreaterThanOrEqual(0);
     islandVis.dispose();

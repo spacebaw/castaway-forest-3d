@@ -6,7 +6,7 @@ export type GamePhase =
   | 'gameover'
   | 'dawn_victory';
 
-export type WeaponId = 'axe' | 'spear' | 'bow' | 'rod' | 'torch' | 'hands';
+export type WeaponId = 'axe' | 'spear' | 'bow' | 'rod' | 'torch' | 'flare_gun' | 'hands';
 
 export type ResourceId =
   | 'logs'
@@ -17,6 +17,7 @@ export type ResourceId =
   | 'resin'
   | 'bones'
   | 'arrows'
+  | 'flares'
   | 'raw_fish'
   | 'cooked_fish'
   | 'raw_meat'
@@ -43,6 +44,7 @@ export interface InventoryState {
   resin: number;
   bones: number;
   arrows: number;
+  flares: number;
   raw_fish: number;
   cooked_fish: number;
   raw_meat: number;
@@ -126,6 +128,7 @@ export interface DroppedItem {
   luggageContents?: Partial<Record<ResourceId, number>> & {
     unlockAxe?: boolean;
     unlockSpear?: boolean;
+    unlockFlareGun?: boolean;
     bonusArmor?: number;
   };
 }
@@ -245,11 +248,18 @@ export interface StalkerEntity {
   burnTimer: number;
   hitFlash: number;
   animPhase: number;
+  vy?: number;
+  ragdollTimer?: number;
+  tumblePitch?: number;
+  tumbleRoll?: number;
+  missingLeftArm?: boolean;
+  missingRightArm?: boolean;
+  missingHead?: boolean;
 }
 
 export interface ProjectileEntity {
   id: number;
-  kind: 'spear' | 'arrow';
+  kind: 'spear' | 'arrow' | 'flare';
   x: number;
   y: number;
   z: number;
@@ -259,6 +269,25 @@ export interface ProjectileEntity {
   damage: number;
   active: boolean;
   age: number;
+}
+
+export interface GroundFlareEntity {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  burnRemaining: number;
+}
+
+export interface DetachedGibEvent {
+  kind: 'arm' | 'head';
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  isBrute: boolean;
 }
 
 export interface CraftingRecipe {

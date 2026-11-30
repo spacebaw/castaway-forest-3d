@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
   BlueprintKind,
+  DetachedGibEvent,
   DroppedItem,
+  GroundFlareEntity,
   PlayerState,
   ProjectileEntity,
   StalkerEntity,
@@ -12,6 +14,7 @@ import {
   createIslandTerrainGeometry,
   createRealisticTerrainMaterial,
   getTerrainHeight,
+  getTerrainNormal,
 } from '../world/terrain';
 import { WorldSimState } from '../sim/worldEntities';
 import { AtmosphereSample } from '../sim/dayNight';
@@ -27,9 +30,11 @@ import {
   FoliageSystemHandle,
 } from './foliageBuilder';
 import {
+  buildCoastalBunker,
   buildRealisticBouldersAndEffigies,
   buildRealisticCrashWreckage,
   CrashWreckageHandle,
+  createDetachedZombieGibMesh,
   createRealisticDropMesh,
   createRealisticFishMesh,
   createRealisticStalkerMesh,
@@ -49,6 +54,16 @@ interface WoodChipParticle {
   life: number;
 }
 
+interface ZombieGibParticle {
+  group: THREE.Group;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotVx: number;
+  rotVz: number;
+  life: number;
+}
+
 export class IslandWorldRenderer {
   public readonly root = new THREE.Group();
   private readonly textures: ProceduralTextureSet;
@@ -56,6 +71,7 @@ export class IslandWorldRenderer {
   private readonly updateTerrainTime: (elapsed: number) => void;
   private readonly foliageSystem: FoliageSystemHandle;
   private readonly wreckage: CrashWreckageHandle;
+  private readonly bunkerLight: THREE.PointLight;
 
   // Instanced static forest (multi-tiered alpha-cutout boughs & curved frond palms)
   private pineTrunkInst!: THREE.InstancedMesh;
@@ -82,6 +98,11 @@ export class IslandWorldRenderer {
   private wildlifeMeshes = new Map<number, WildlifeRigHandle>();
   private stalkerMeshes = new Map<number, StalkerRigHandle>();
   private projectileMeshes = new Map<number, THREE.Group>();
+  private groundFlareMeshes = new Map<
+    number,
+    { group: THREE.Group; plume: THREE.Mesh; light: THREE.PointLight }
+  >();
+  private readonly zombieGibs: ZombieGibParticle[] = [];
 
   // Blueprint placement preview
   private readonly previewGroup = new THREE.Group();
@@ -240,9 +261,13 @@ export class IslandWorldRenderer {
     // 3. Craggy Displaced Boulders (with Moss Caps) & Grisly Bone Totem Effigies
     this.root.add(buildRealisticBouldersAndEffigies(world, this.mats));
 
-    // 4. Hollow Torn 3D Aircraft Fuselage Wreckage & Debris Field
+    // 4. Hollow Torn 3D Aircraft Fuselage Wreckage & Coastal Concrete Bunker
     this.wreckage = buildRealisticCrashWreckage(textures, this.mats);
     this.root.add(this.wreckage.group);
+
+    const bunker = buildCoastalBunker(this.mats);
+    this.bunkerLight = bunker.bunkerLight;
+    this.root.add(bunker.group);
 
     // 5. Multi-Tiered Wind-Swaying Instanced Forest
     this.buildInstancedForest(world);
@@ -392,6 +417,38 @@ export class IslandWorldRenderer {
     );
   }
 
+  public spawnZombieGibs(events: DetachedGibEvent[]): void {
+    const dropMat = new THREE.MeshStandardMaterial({ color: 0x581113, roughness: 0.35 });
+    for (const ev of events) {
+      const gibMesh = createDetachedZombieGibMesh(ev.kind, ev.isBrute, this.textures);
+      gibMesh.position.set(ev.x, ev.y, ev.z);
+      this.root.add(gibMesh);
+      this.zombieGibs.push({
+        group: gibMesh,
+        vx: ev.vx,
+        vy: ev.vy,
+        vz: ev.vz,
+        rotVx: (Math.random() - 0.5) * 11,
+        rotVz: (Math.random() - 0.5) * 11,
+        life: 6.0,
+      });
+
+      // Tasteful dark-crimson impact burst
+      for (let i = 0; i < 6; i++) {
+        const sp = new THREE.Mesh(new THREE.DodecahedronGeometry(0.042, 0), dropMat);
+        sp.position.set(ev.x, ev.y, ev.z);
+        this.root.add(sp);
+        this.woodChips.push({
+          mesh: sp,
+          vx: ev.vx * 0.4 + (Math.random() - 0.5) * 3.8,
+          vy: 1.5 + Math.random() * 2.6,
+          vz: ev.vz * 0.4 + (Math.random() - 0.5) * 3.8,
+          life: 0.55,
+        });
+      }
+    }
+  }
+
   public spawnWoodChipBurst(x: number, y: number, z: number): void {
     for (let i = 0; i < 10; i++) {
       const m = new THREE.Mesh(
@@ -515,6 +572,35 @@ export class IslandWorldRenderer {
     }
     this.wreckage.beaconLight.intensity = Math.sin(elapsed * 5.5) > 0.5 ? 4.6 : 0.1;
     this.wreckage.crashFireLight.intensity = 3.8 + Math.sin(elapsed * 19.0) * 0.95;
+    this.bunkerLight.intensity = Math.sin(elapsed * 9.5) > -0.65 ? 3.2 : 0.45;
+
+    // Step tumbling detached 3D Zombie Limb/Head Gibs with terrain bounce & slope roll!
+    for (let i = this.zombieGibs.length - 1; i >= 0; i--) {
+      const gb = this.zombieGibs[i];
+      gb.life -= dt;
+      if (gb.life <= 0) {
+        this.root.remove(gb.group);
+        this.zombieGibs.splice(i, 1);
+        continue;
+      }
+      gb.vy -= 15.5 * dt;
+      gb.group.position.x += gb.vx * dt;
+      gb.group.position.y += gb.vy * dt;
+      gb.group.position.z += gb.vz * dt;
+
+      const gh = getTerrainHeight(gb.group.position.x, gb.group.position.z) + 0.11;
+      if (gb.group.position.y <= gh) {
+        gb.group.position.y = gh;
+        gb.vy = Math.abs(gb.vy) > 1.6 ? -gb.vy * 0.36 : 0;
+        const sn = getTerrainNormal(gb.group.position.x, gb.group.position.z);
+        gb.vx = (gb.vx + sn.x * 8 * dt) * Math.max(0, 1 - 3.2 * dt);
+        gb.vz = (gb.vz + sn.z * 8 * dt) * Math.max(0, 1 - 3.2 * dt);
+        gb.rotVx *= Math.max(0, 1 - 3.0 * dt);
+        gb.rotVz *= Math.max(0, 1 - 3.0 * dt);
+      }
+      gb.group.rotation.x += gb.rotVx * dt;
+      gb.group.rotation.z += gb.rotVz * dt;
+    }
 
     // 3. Wood Chip Particles
     for (let i = this.woodChips.length - 1; i >= 0; i--) {
@@ -547,8 +633,9 @@ export class IslandWorldRenderer {
     // 8. Sync Articulated Forest Wildlife
     this.syncWildlife(world.wildlife, elapsed);
 
-    // 9. Sync Projectiles (Arrows & Thrown Spears)
+    // 9. Sync Projectiles (Arrows, Thrown Spears & Blazing Magnesium Flares) + Sizzling Ground Flares
     this.syncProjectiles(world.projectiles);
+    this.syncGroundFlares(world.groundFlares, elapsed);
 
     // 10. Sync Nocturnal Forest Stalkers & Pale Brutes
     this.syncStalkers(world.stalkers, elapsed);
@@ -770,36 +857,51 @@ export class IslandWorldRenderer {
       let g = this.projectileMeshes.get(p.id);
       if (!g) {
         g = new THREE.Group();
-        const isSpear = p.kind === 'spear';
-        const len = isSpear ? 1.9 : 0.85;
-        const shaft = new THREE.Mesh(
-          new THREE.CylinderGeometry(isSpear ? 0.018 : 0.008, isSpear ? 0.022 : 0.009, len, 7),
-          this.mats.barkMat
-        );
-        shaft.rotation.x = Math.PI * 0.5;
-        const tip = new THREE.Mesh(
-          new THREE.ConeGeometry(isSpear ? 0.038 : 0.022, isSpear ? 0.2 : 0.09, 4),
-          this.mats.flintMat
-        );
-        tip.scale.set(0.55, 1.0, 1.25);
-        tip.rotation.x = -Math.PI * 0.5;
-        tip.position.z = -len * 0.5 - 0.06;
-        const wrap = new THREE.Mesh(
-          new THREE.CylinderGeometry(isSpear ? 0.024 : 0.012, isSpear ? 0.024 : 0.012, 0.07, 6),
-          this.mats.ropeMat
-        );
-        wrap.rotation.x = Math.PI * 0.5;
-        wrap.position.z = -len * 0.5 + 0.03;
-        g.add(shaft, tip, wrap);
+        if (p.kind === 'flare') {
+          const core = new THREE.Mesh(
+            new THREE.SphereGeometry(0.11, 10, 10),
+            new THREE.MeshBasicMaterial({ color: 0xfff0d8 })
+          );
+          const halo = new THREE.Mesh(
+            new THREE.ConeGeometry(0.22, 0.95, 8),
+            new THREE.MeshBasicMaterial({ color: 0xff2e1a, transparent: true, opacity: 0.85 })
+          );
+          halo.rotation.x = Math.PI * 0.5;
+          halo.position.z = 0.42;
+          const pLight = new THREE.PointLight(0xff331f, 4.8, 24);
+          g.add(core, halo, pLight);
+        } else {
+          const isSpear = p.kind === 'spear';
+          const len = isSpear ? 1.9 : 0.85;
+          const shaft = new THREE.Mesh(
+            new THREE.CylinderGeometry(isSpear ? 0.018 : 0.008, isSpear ? 0.022 : 0.009, len, 7),
+            this.mats.barkMat
+          );
+          shaft.rotation.x = Math.PI * 0.5;
+          const tip = new THREE.Mesh(
+            new THREE.ConeGeometry(isSpear ? 0.038 : 0.022, isSpear ? 0.2 : 0.09, 4),
+            this.mats.flintMat
+          );
+          tip.scale.set(0.55, 1.0, 1.25);
+          tip.rotation.x = -Math.PI * 0.5;
+          tip.position.z = -len * 0.5 - 0.06;
+          const wrap = new THREE.Mesh(
+            new THREE.CylinderGeometry(isSpear ? 0.024 : 0.012, isSpear ? 0.024 : 0.012, 0.07, 6),
+            this.mats.ropeMat
+          );
+          wrap.rotation.x = Math.PI * 0.5;
+          wrap.position.z = -len * 0.5 + 0.03;
+          g.add(shaft, tip, wrap);
 
-        if (!isSpear) {
-          for (let v = 0; v < 3; v++) {
-            const vane = new THREE.Mesh(new THREE.PlaneGeometry(0.032, 0.11), vaneMat);
-            const a = (v / 3) * Math.PI * 2;
-            vane.rotation.x = Math.PI * 0.5;
-            vane.rotation.y = a;
-            vane.position.set(Math.cos(a) * 0.013, Math.sin(a) * 0.013, len * 0.5 - 0.08);
-            g.add(vane);
+          if (!isSpear) {
+            for (let v = 0; v < 3; v++) {
+              const vane = new THREE.Mesh(new THREE.PlaneGeometry(0.032, 0.11), vaneMat);
+              const a = (v / 3) * Math.PI * 2;
+              vane.rotation.x = Math.PI * 0.5;
+              vane.rotation.y = a;
+              vane.position.set(Math.cos(a) * 0.013, Math.sin(a) * 0.013, len * 0.5 - 0.08);
+              g.add(vane);
+            }
           }
         }
 
@@ -811,6 +913,46 @@ export class IslandWorldRenderer {
       g.position.set(p.x, p.y, p.z);
       const target = new THREE.Vector3(p.x - p.vx, p.y - p.vy, p.z - p.vz);
       g.lookAt(target);
+    }
+  }
+
+  private syncGroundFlares(groundFlares: GroundFlareEntity[], elapsed: number): void {
+    const activeIds = new Set(groundFlares.map((gf) => gf.id));
+    for (const [id, rec] of this.groundFlareMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.root.remove(rec.group);
+        this.groundFlareMeshes.delete(id);
+      }
+    }
+
+    for (const gf of groundFlares) {
+      let rec = this.groundFlareMeshes.get(gf.id);
+      if (!rec) {
+        const group = new THREE.Group();
+        const tube = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.026, 0.026, 0.24, 8),
+          new THREE.MeshStandardMaterial({ color: 0xc92218, roughness: 0.45 })
+        );
+        tube.rotation.z = Math.PI * 0.44;
+        tube.position.y = 0.04;
+        const plume = new THREE.Mesh(
+          new THREE.ConeGeometry(0.14, 0.48, 8),
+          new THREE.MeshBasicMaterial({ color: 0xff3b24, transparent: true, opacity: 0.9 })
+        );
+        plume.position.set(0.11, 0.22, 0);
+        const light = new THREE.PointLight(0xff2a1a, 3.6, 20);
+        light.position.set(0.11, 0.45, 0);
+        group.add(tube, plume, light);
+        group.position.set(gf.x, gf.y, gf.z);
+        this.root.add(group);
+        rec = { group, plume, light };
+        this.groundFlareMeshes.set(gf.id, rec);
+      }
+
+      const fade = Math.min(1, gf.burnRemaining / 2.5);
+      const sizzle = 0.82 + Math.sin(elapsed * 34 + gf.id) * 0.22;
+      rec.plume.scale.set(sizzle, sizzle * fade, sizzle);
+      rec.light.intensity = 3.8 * sizzle * fade;
     }
   }
 
@@ -835,9 +977,26 @@ export class IslandWorldRenderer {
       g.position.set(st.x, st.y, st.z);
       g.rotation.y = -st.yaw;
 
+      // Sync severed limbs / decapitation state!
+      rec.leftArm.visible = !st.missingLeftArm;
+      rec.rightArm.visible = !st.missingRightArm;
+      rec.headPivot.visible = !st.missingHead;
+
+      // Active 3D slope-tumbling ragdoll knockdown!
+      if ((st.ragdollTimer ?? 0) > 0) {
+        g.position.set(st.x, st.y + 0.55, st.z);
+        g.rotation.set(-(st.tumblePitch ?? 0.6), -st.yaw, st.tumbleRoll ?? 0.3);
+        rec.leftArm.rotation.set(-1.6, 0, -0.8);
+        rec.rightArm.rotation.set(-1.6, 0, 0.8);
+        rec.leftLeg.rotation.x = 0.55;
+        rec.rightLeg.rotation.x = -0.45;
+        rec.fireMesh.visible = st.burnTimer > 0;
+        continue;
+      }
+
       if (st.behavior === 'dead') {
         g.rotation.x = -Math.PI * 0.46;
-        g.rotation.z = 0;
+        g.rotation.z = (st.tumbleRoll ?? 0) * 0.25;
         g.position.y = st.y + 0.22;
         rec.fireMesh.visible = false;
         continue;

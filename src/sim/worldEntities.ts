@@ -1,9 +1,11 @@
 import {
   BlueprintCost,
   BlueprintKind,
+  DetachedGibEvent,
   DroppedItem,
   FishEntity,
   FishingState,
+  GroundFlareEntity,
   InventoryState,
   PlayerState,
   ProjectileEntity,
@@ -17,10 +19,12 @@ import {
 } from '../types';
 import { clamp, createRng } from '../math/prng';
 import {
+  BUNKER_SITE,
   clampToPlayableWorld,
   CRASH_SITE,
   getBiome,
   getTerrainHeight,
+  getTerrainNormal,
   getTerrainSlope,
   isFishableWater,
   PLAYER_CRASH_SPAWN,
@@ -52,6 +56,8 @@ export interface WorldSimState {
   wildlife: WildlifeEntity[];
   stalkers: StalkerEntity[];
   projectiles: ProjectileEntity[];
+  groundFlares: GroundFlareEntity[];
+  zombieGroanCooldown: number;
   fishing: FishingState;
   nightWaveIndex: number;
   waveSpawnCooldown: number;
@@ -131,6 +137,13 @@ export function createIslandWorldState(seed = 409): WorldSimState {
       contents: { rope: 2, cloth: 2, ration: 1 },
     },
     {
+      dx: -1.8,
+      dz: -6.4,
+      yaw: 0.2,
+      label: 'Cockpit Nose Distress Kit [26.5mm Flare Gun + 4 Flares]',
+      contents: { unlockFlareGun: true, flares: 4, ration: 1 },
+    },
+    {
       dx: -4.2,
       dz: -7.0,
       yaw: -1.6,
@@ -138,6 +151,25 @@ export function createIslandWorldState(seed = 409): WorldSimState {
       contents: { medkit: 1, cloth: 2 },
     },
   ];
+
+  // Coastal Cliffside WWII / Research Bunker Armory Crate (marked on GPS!)
+  drops.push({
+    id: nextEntityId++,
+    kind: 'luggage',
+    x: BUNKER_SITE.x,
+    y: getTerrainHeight(BUNKER_SITE.x, BUNKER_SITE.z + 1.8),
+    z: BUNKER_SITE.z + 1.8,
+    yaw: 0,
+    amount: 1,
+    looted: false,
+    label: 'Bunker Armory Crate [26.5mm Flare Gun + 8 Flares + Heavy Armor]',
+    luggageContents: {
+      unlockFlareGun: true,
+      flares: 8,
+      bonusArmor: 40,
+      medkit: 2,
+    },
+  });
 
   for (const c of crashCases) {
     const x = CRASH_SITE.x + c.dx;
@@ -166,9 +198,10 @@ export function createIslandWorldState(seed = 409): WorldSimState {
     if (h < 1.35 || h > 21.5) continue;
     if (getTerrainSlope(x, z) > 0.27) continue;
 
-    // Keep immediate crash skid corridor clear
+    // Keep immediate crash skid corridor & Coastal Bunker entrance clear
     if (Math.hypot(x - CRASH_SITE.x, z - CRASH_SITE.z) < 16.5) continue;
     if (Math.hypot(x - PLAYER_CRASH_SPAWN.x, z - PLAYER_CRASH_SPAWN.z) < 9.0) continue;
+    if (Math.hypot(x - BUNKER_SITE.x, z - BUNKER_SITE.z) < 9.5) continue;
 
     // Minimum tree spacing
     let tooClose = false;
@@ -397,6 +430,8 @@ export function createIslandWorldState(seed = 409): WorldSimState {
       },
     ],
     projectiles: [],
+    groundFlares: [],
+    zombieGroanCooldown: 3.5,
     fishing: createInitialFishingState(),
     nightWaveIndex: 0,
     waveSpawnCooldown: 6,
@@ -951,6 +986,13 @@ export function interactWithHovered(
       inv.unlockedWeapons.spear = true;
       parts.push('HUNTING SPEAR [2]');
     }
+    if (c.unlockFlareGun) {
+      inv.unlockedWeapons.flare_gun = true;
+      if (!c.unlockAxe) {
+        player.equippedWeapon = 'flare_gun';
+      }
+      parts.push('26.5MM FLARE PISTOL [6]');
+    }
     if (c.bonusArmor && c.bonusArmor > 0) {
       player.vitals.armor = clamp(player.vitals.armor + c.bonusArmor, 0, 100);
       parts.push(`+${c.bonusArmor} KEVLAR ARMOR`);
@@ -959,13 +1001,17 @@ export function interactWithHovered(
       if (
         k === 'unlockAxe' ||
         k === 'unlockSpear' ||
+        k === 'unlockFlareGun' ||
         k === 'bonusArmor' ||
         typeof v !== 'number' ||
         v <= 0
       ) {
         continue;
       }
-      const resId = k as keyof Omit<typeof c, 'unlockAxe' | 'unlockSpear' | 'bonusArmor'>;
+      const resId = k as keyof Omit<
+        typeof c,
+        'unlockAxe' | 'unlockSpear' | 'unlockFlareGun' | 'bonusArmor'
+      >;
       addResource(inv, resId, v);
       parts.push(`${v}x ${resId.replace('_', ' ')}`);
     }
@@ -1188,7 +1234,7 @@ function performanceNowSafe(): number {
 
 export function spawnProjectile(
   world: WorldSimState,
-  kind: 'spear' | 'arrow',
+  kind: 'spear' | 'arrow' | 'flare',
   originX: number,
   originY: number,
   originZ: number,
@@ -1215,10 +1261,78 @@ export function spawnProjectile(
   return p;
 }
 
+export function launchZombieRagdoll(
+  st: StalkerEntity,
+  dirX: number,
+  dirZ: number,
+  horizSpeed: number,
+  upSpeed: number,
+  duration: number
+): void {
+  const len = Math.max(0.01, Math.hypot(dirX, dirZ));
+  st.vx = (dirX / len) * horizSpeed;
+  st.vz = (dirZ / len) * horizSpeed;
+  st.vy = upSpeed;
+  st.ragdollTimer = Math.max(st.ragdollTimer ?? 0, duration);
+  st.tumblePitch = st.tumblePitch ?? 0.25;
+  st.tumbleRoll = st.tumbleRoll ?? 0;
+}
+
+export function tryDismemberZombie(
+  st: StalkerEntity,
+  pushDirX: number,
+  pushDirZ: number,
+  preferHead: boolean
+): DetachedGibEvent | null {
+  const isBrute = st.kind === 'pale_brute';
+  if (preferHead && st.hp <= 0 && !st.missingHead) {
+    st.missingHead = true;
+    return {
+      kind: 'head',
+      x: st.x,
+      y: st.y + (isBrute ? 2.0 : 1.6),
+      z: st.z,
+      vx: pushDirX * 3.8 + (Math.random() - 0.5) * 1.8,
+      vy: 3.4 + Math.random() * 1.2,
+      vz: pushDirZ * 3.8 + (Math.random() - 0.5) * 1.8,
+      isBrute,
+    };
+  }
+  if (!st.missingLeftArm) {
+    st.missingLeftArm = true;
+    return {
+      kind: 'arm',
+      x: st.x - 0.25,
+      y: st.y + (isBrute ? 1.55 : 1.25),
+      z: st.z,
+      vx: pushDirX * 3.2 - pushDirZ * 1.6,
+      vy: 2.8 + Math.random() * 1.0,
+      vz: pushDirZ * 3.2 + pushDirX * 1.6,
+      isBrute,
+    };
+  }
+  if (!st.missingRightArm) {
+    st.missingRightArm = true;
+    return {
+      kind: 'arm',
+      x: st.x + 0.25,
+      y: st.y + (isBrute ? 1.55 : 1.25),
+      z: st.z,
+      vx: pushDirX * 3.2 + pushDirZ * 1.6,
+      vy: 2.8 + Math.random() * 1.0,
+      vz: pushDirZ * 3.2 - pushDirX * 1.6,
+      isBrute,
+    };
+  }
+  return null;
+}
+
 export interface CombatEvents {
   hitmarker: boolean;
   headshot: boolean;
   counterStrike?: boolean;
+  dismembered?: boolean;
+  gibEvents?: DetachedGibEvent[];
   caughtFishBySpear: boolean;
   retrievedSpearFromWater?: boolean;
   huntedMeatCount: number;
@@ -1234,6 +1348,8 @@ export function stepProjectiles(
   const events: CombatEvents = {
     hitmarker: false,
     headshot: false,
+    dismembered: false,
+    gibEvents: [],
     caughtFishBySpear: false,
     retrievedSpearFromWater: false,
     huntedMeatCount: 0,
@@ -1254,55 +1370,98 @@ export function stepProjectiles(
     const subSteps = 3;
     const sdt = dt / subSteps;
     for (let s = 0; s < subSteps && p.active; s++) {
-      p.vy -= gravity * sdt * (p.kind === 'arrow' ? 0.68 : 1.0);
+      const gravScale = p.kind === 'flare' ? 0.22 : p.kind === 'arrow' ? 0.68 : 1.0;
+      p.vy -= gravity * sdt * gravScale;
       p.x += p.vx * sdt;
       p.y += p.vy * sdt;
       p.z += p.vz * sdt;
 
       // 1. Check Spear-Fishing / Bow-Fishing against 3D swimming fish!
-      for (const fish of world.fish) {
-        if (!fish.alive) continue;
-        if (Math.hypot(p.x - fish.x, p.z - fish.z) < 1.15 && Math.abs(p.y - fish.y) < 1.1) {
-          fish.alive = false;
-          fish.respawnTimer = 35;
-          addResource(inv, 'raw_fish', 1);
-          events.hitmarker = true;
-          events.caughtFishBySpear = true;
-          // Auto-return spear to player on coastal fish strike
-          if (p.kind === 'spear') {
-            inv.unlockedWeapons.spear = true;
-            if (player && player.equippedWeapon === 'hands') {
-              player.equippedWeapon = 'spear';
+      if (p.kind !== 'flare') {
+        for (const fish of world.fish) {
+          if (!fish.alive) continue;
+          if (Math.hypot(p.x - fish.x, p.z - fish.z) < 1.15 && Math.abs(p.y - fish.y) < 1.1) {
+            fish.alive = false;
+            fish.respawnTimer = 35;
+            addResource(inv, 'raw_fish', 1);
+            events.hitmarker = true;
+            events.caughtFishBySpear = true;
+            if (p.kind === 'spear') {
+              inv.unlockedWeapons.spear = true;
+              if (player && player.equippedWeapon === 'hands') {
+                player.equippedWeapon = 'spear';
+              }
             }
+            p.active = false;
+            break;
           }
-          p.active = false;
-          break;
         }
+        if (!p.active) break;
       }
-      if (!p.active) break;
 
-      // 2. Check Stalkers / Mutants (with headshot detection!)
+      // 2. Check Zombies / Brutes (with headshot dismemberment & Flare Gun incendiary blast!)
       for (const st of world.stalkers) {
         if (st.behavior === 'dead') continue;
-        const bodyRadius = st.kind === 'pale_brute' ? 0.85 : 0.58;
+        const bodyRadius = (st.kind === 'pale_brute' ? 0.88 : 0.62) + (p.kind === 'flare' ? 0.25 : 0);
         const headY = st.y + (st.kind === 'pale_brute' ? 2.15 : 1.62);
         const horiz = Math.hypot(p.x - st.x, p.z - st.z);
-        if (horiz < bodyRadius && p.y >= st.y - 0.1 && p.y <= headY + 0.42) {
-          const isHeadshot = Math.abs(p.y - headY) < 0.36;
-          const dmg = p.damage * (isHeadshot ? 2.2 : 1.0);
+        if (horiz < bodyRadius && p.y >= st.y - 0.1 && p.y <= headY + 0.45) {
+          const isHeadshot = Math.abs(p.y - headY) < 0.38;
+          const dmg = p.kind === 'flare' ? p.damage : p.damage * (isHeadshot ? 2.2 : 1.0);
           st.hp -= dmg;
           st.hitFlash = 1.0;
           events.hitmarker = true;
-          if (isHeadshot) events.headshot = true;
+          if (isHeadshot || p.kind === 'flare') events.headshot = true;
+
+          const pSpeed = Math.max(0.01, Math.hypot(p.vx, p.vz));
+          const pDirX = p.vx / pSpeed;
+          const pDirZ = p.vz / pSpeed;
+
+          if (p.kind === 'flare') {
+            st.burnTimer = 7.5;
+            launchZombieRagdoll(st, pDirX, pDirZ, 7.8, 3.6, 1.45);
+            // Splash magnesium fire to nearby zombies within 3.4m!
+            for (const other of world.stalkers) {
+              if (other === st || other.behavior === 'dead') continue;
+              if (Math.hypot(other.x - p.x, other.z - p.z) < 3.4) {
+                other.hp -= 45;
+                other.burnTimer = 5.5;
+                other.hitFlash = 1.0;
+                other.behavior = other.hp <= 0 ? 'dead' : 'burning';
+                other.stateTimer = other.hp <= 0 ? 8.0 : 2.5;
+                launchZombieRagdoll(other, other.x - p.x, other.z - p.z, 5.2, 2.4, 1.1);
+                if (other.hp <= 0) {
+                  addResource(inv, 'bones', other.kind === 'pale_brute' ? 2 : 1);
+                  events.killedStalkerCount++;
+                }
+              }
+            }
+          }
+
+          if (isHeadshot || p.kind === 'flare' || st.hp <= 0) {
+            const gib = tryDismemberZombie(st, pDirX, pDirZ, isHeadshot);
+            if (gib) {
+              events.dismembered = true;
+              events.gibEvents!.push(gib);
+            }
+          }
 
           if (st.hp <= 0) {
             st.behavior = 'dead';
             st.stateTimer = 8.0;
+            launchZombieRagdoll(st, pDirX, pDirZ, 6.2, 2.6, 1.8);
             addResource(inv, 'bones', st.kind === 'pale_brute' ? 2 : 1);
             events.killedStalkerCount++;
+            if (player) {
+              player.vitals.health = clamp(player.vitals.health + 18, 0, 100);
+              player.vitals.stamina = clamp(player.vitals.stamina + 35, 0, 100);
+            }
+          } else if (p.kind === 'flare') {
+            st.behavior = 'burning';
+            st.stateTimer = 2.6;
           } else {
             st.behavior = 'flinching';
-            st.stateTimer = 0.55;
+            st.stateTimer = 0.75;
           }
 
           dropProjectilePickup(world, p);
@@ -1378,10 +1537,23 @@ export function stepProjectiles(
 }
 
 function dropProjectilePickup(world: WorldSimState, p: ProjectileEntity): void {
-  const yaw = Math.atan2(p.vx, -p.vz);
   const terrainH = getTerrainHeight(p.x, p.z);
-  const inSurfOrDeep = terrainH < WATER_LEVEL - 0.65;
   const groundY = Math.max(WATER_LEVEL - 0.25, terrainH);
+
+  if (p.kind === 'flare') {
+    // Spawn sizzling 18-second Magnesium Road/Distress Flare on impact!
+    world.groundFlares.push({
+      id: world.nextEntityId++,
+      x: p.x,
+      y: groundY + 0.06,
+      z: p.z,
+      burnRemaining: 18.0,
+    });
+    return;
+  }
+
+  const yaw = Math.atan2(p.vx, -p.vz);
+  const inSurfOrDeep = terrainH < WATER_LEVEL - 0.65;
   world.drops.push({
     id: world.nextEntityId++,
     kind: p.kind === 'spear' ? 'spear_pickup' : 'arrow_pickup',
@@ -1410,6 +1582,8 @@ export function performMeleeStrike(
     hitmarker: false,
     headshot: false,
     counterStrike: false,
+    dismembered: false,
+    gibEvents: [],
     caughtFishBySpear: false,
     huntedMeatCount: 0,
     killedStalkerCount: 0,
@@ -1492,15 +1666,28 @@ export function performMeleeStrike(
       events.headshot = true;
     }
 
-    // Heavy stagger & safe knockback impulse
+    // Heavy stagger, dismemberment (on blade/counter/finisher) & ragdoll knockdown!
     const pushDirX = dist > 0.08 ? dx / dist : lookX;
     const pushDirZ = dist > 0.08 ? dz / dist : lookZ;
-    const nx = st.x + pushDirX * 1.55;
-    const nz = st.z + pushDirZ * 1.55;
-    if (getTerrainHeight(nx, nz) > WATER_LEVEL - 0.5) {
-      st.x = nx;
-      st.z = nz;
-      st.y = getTerrainHeight(st.x, st.z);
+
+    if (weapon === 'axe' || weapon === 'spear' || isCounter || st.hp <= 0) {
+      const gib = tryDismemberZombie(st, pushDirX, pushDirZ, isCounter && weapon === 'axe');
+      if (gib) {
+        events.dismembered = true;
+        events.gibEvents!.push(gib);
+      }
+    }
+
+    if (isCounter || st.hp <= 0) {
+      launchZombieRagdoll(st, pushDirX, pushDirZ, st.hp <= 0 ? 6.5 : 5.2, 2.5, st.hp <= 0 ? 1.8 : 1.05);
+    } else {
+      const nx = st.x + pushDirX * 1.55;
+      const nz = st.z + pushDirZ * 1.55;
+      if (getTerrainHeight(nx, nz) > WATER_LEVEL - 0.5) {
+        st.x = nx;
+        st.z = nz;
+        st.y = getTerrainHeight(st.x, st.z);
+      }
     }
 
     if (weapon === 'torch') {
@@ -1585,13 +1772,15 @@ export function performTacticalShove(
 
     const px = dist > 0.08 ? dx / dist : lookX;
     const pz = dist > 0.08 ? dz / dist : lookZ;
-    const nx = st.x + px * 2.85;
-    const nz = st.z + pz * 2.85;
+    const nx = st.x + px * 2.15;
+    const nz = st.z + pz * 2.15;
     if (getTerrainHeight(nx, nz) > WATER_LEVEL - 0.5) {
       st.x = nx;
       st.z = nz;
       st.y = getTerrainHeight(st.x, st.z);
     }
+    // Launch zombie into a slope-sliding 3D ragdoll knockdown!
+    launchZombieRagdoll(st, px, pz, 5.8, 2.6, 1.25);
 
     if (player.equippedWeapon === 'torch') {
       st.burnTimer = 4.5;
@@ -1756,6 +1945,7 @@ export interface StalkerStepEvents {
   blockedAttack: boolean;
   triggeredSecondWind: boolean;
   stalkerWindingUp: boolean;
+  zombieGroan?: { distance: number; snarl: boolean };
   stalkerImpaledOnStakes: boolean;
   killedStalkerCount: number;
   newScoutSpawned: boolean;
@@ -1793,12 +1983,43 @@ export function stepStalkersAndDirector(
     }
   }
 
+  // Step active sizzling Ground Flares & ignite zombies walking over them!
+  for (const gf of world.groundFlares) {
+    gf.burnRemaining -= dt;
+  }
+  if (world.groundFlares.some((gf) => gf.burnRemaining <= 0)) {
+    world.groundFlares = world.groundFlares.filter((gf) => gf.burnRemaining > 0);
+  }
+
   // Prune expired dead bodies
   world.stalkers = world.stalkers.filter(
     (s) => !(s.behavior === 'dead' && s.stateTimer <= 0)
   );
 
   const livingStalkers = world.stalkers.filter((s) => s.behavior !== 'dead');
+
+  // Periodic spatial raspy zombie groans / snarls
+  if (livingStalkers.length > 0) {
+    world.zombieGroanCooldown -= dt;
+    if (world.zombieGroanCooldown <= 0) {
+      let nearest = livingStalkers[0];
+      let nearestD = Math.hypot(nearest.x - player.x, nearest.z - player.z);
+      for (const ls of livingStalkers) {
+        const d = Math.hypot(ls.x - player.x, ls.z - player.z);
+        if (d < nearestD) {
+          nearest = ls;
+          nearestD = d;
+        }
+      }
+      if (nearestD < 38) {
+        events.zombieGroan = {
+          distance: nearestD,
+          snarl: nearest.behavior === 'charging' || nearest.behavior === 'burning',
+        };
+      }
+      world.zombieGroanCooldown = 3.2 + Math.random() * 2.8;
+    }
+  }
 
   // Wave & Scout Director (capped at max 3 active stalkers so combat stays fair & hero-paced)
   world.waveSpawnCooldown -= dt;
@@ -1835,9 +2056,58 @@ export function stepStalkersAndDirector(
     if (st.hitFlash > 0) st.hitFlash = Math.max(0, st.hitFlash - dt * 4.5);
     st.animPhase += dt * 7.5;
 
+    // Slope-sliding & bouncing 3D Ragdoll Knockdown physics (for both living knocked-down & freshly slain zombies!)
+    if ((st.ragdollTimer ?? 0) > 0) {
+      st.ragdollTimer = Math.max(0, (st.ragdollTimer ?? 0) - dt);
+      const slopeN = getTerrainNormal(st.x, st.z);
+      // Accelerate downhill on sloped ridges & beaches!
+      if (1 - slopeN.y > 0.06) {
+        st.vx += slopeN.x * 12.5 * dt;
+        st.vz += slopeN.z * 12.5 * dt;
+      }
+      st.vy = (st.vy ?? 0) - 16.5 * dt;
+
+      const rx = st.x + st.vx * dt;
+      const rz = st.z + st.vz * dt;
+      const rGround = getTerrainHeight(rx, rz);
+      if (rGround > WATER_LEVEL - 0.65) {
+        st.x = rx;
+        st.z = rz;
+      }
+      const curGround = getTerrainHeight(st.x, st.z);
+      st.y += (st.vy ?? 0) * dt;
+      if (st.y <= curGround) {
+        st.y = curGround;
+        st.vy = Math.abs(st.vy ?? 0) > 1.8 ? -(st.vy ?? 0) * 0.34 : 0;
+        // Ground friction
+        const drag = Math.max(0, 1 - 3.6 * dt);
+        st.vx *= drag;
+        st.vz *= drag;
+      }
+      const hSpd = Math.hypot(st.vx, st.vz);
+      st.tumblePitch = (st.tumblePitch ?? 0) + hSpd * dt * 2.2;
+      st.tumbleRoll = (st.tumbleRoll ?? 0) + hSpd * dt * 1.4;
+
+      if (st.behavior === 'dead') {
+        st.stateTimer -= dt;
+      }
+      continue;
+    }
+
     if (st.behavior === 'dead') {
       st.stateTimer -= dt;
       continue;
+    }
+
+    // Check active Ground Flares (sizzling crimson road/pistol flares ignite zombies!)
+    for (const gf of world.groundFlares) {
+      if (Math.hypot(st.x - gf.x, st.z - gf.z) < 2.45) {
+        st.burnTimer = Math.max(st.burnTimer, 4.0);
+        if (st.behavior !== 'burning') {
+          st.behavior = 'burning';
+          st.stateTimer = 1.8;
+        }
+      }
     }
 
     if (st.attackCooldown > 0) st.attackCooldown = Math.max(0, st.attackCooldown - dt);

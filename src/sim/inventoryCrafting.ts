@@ -54,6 +54,13 @@ export const CRAFTING_RECIPES: CraftingRecipe[] = [
     grantsWeapon: 'torch',
   },
   {
+    id: 'flare_ammo',
+    name: '26.5mm Magnesium Flare Shells (x3)',
+    subtitle: 'Incendiary shells for the Flare Pistol • Blasts & ignites zombie packs',
+    costs: { resin: 1, cloth: 1, stones: 1 },
+    grantsResource: { id: 'flares', count: 3 },
+  },
+  {
     id: 'bone_armor',
     name: 'Improvised Bone & Strap Armor',
     subtitle: '+40 Ballistic/Slash Armor against nocturnal mutants',
@@ -86,6 +93,7 @@ export function createInitialInventory(): InventoryState {
     resin: 0,
     bones: 0,
     arrows: 0,
+    flares: 0,
     raw_fish: 0,
     cooked_fish: 0,
     raw_meat: 0,
@@ -99,6 +107,7 @@ export function createInitialInventory(): InventoryState {
       bow: false,
       rod: false,
       torch: false,
+      flare_gun: false,
     },
   };
 }

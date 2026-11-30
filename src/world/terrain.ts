@@ -17,6 +17,11 @@ export const PLAYER_CRASH_SPAWN = {
   z: 112,
 };
 
+export const BUNKER_SITE = {
+  x: 58,
+  z: 38,
+};
+
 /**
  * Deterministic 3D island heightfield (1 unit = 1 meter).
  * Center (0, 0) is the heart of the island pine forest.

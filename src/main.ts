@@ -475,7 +475,8 @@ export class CastawayGame {
         if (code === 'Digit3') this.equipSlot('bow');
         if (code === 'Digit4') this.equipSlot('rod');
         if (code === 'Digit5') this.equipSlot('torch');
-        if (code === 'Digit6') this.equipSlot('hands');
+        if (code === 'Digit6') this.equipSlot('flare_gun');
+        if (code === 'Digit7') this.equipSlot('hands');
       }
     });
 
@@ -486,8 +487,10 @@ export class CastawayGame {
 
   private equipSlot(w: WeaponId): void {
     if (!this.inv.unlockedWeapons[w]) {
-      if (w === 'axe') {
-        this.hud.showToast('Loot the Tactical Axe from the orange crash case first!');
+      if (w === 'flare_gun') {
+        this.hud.showToast(
+          'Salvage the 26.5mm Flare Gun from the Cockpit Nose case or GPS Bunker (BNK)!'
+        );
       } else {
         this.hud.showToast(`Craft ${w.toUpperCase()} in your Tactical Pack [TAB] first!`);
       }
@@ -559,11 +562,11 @@ export class CastawayGame {
     const res = performTacticalShove(this.world, this.player, this.inv);
     if (res.hitCount > 0) {
       this.hud.triggerHitmarker(res.killedCount > 0);
-      this.sound.playHitmarker(res.killedCount > 0);
+      this.sound.playZombieCrunchHit(res.killedCount > 0);
       this.hud.showToast(
         res.killedCount > 0
-          ? 'FINISH BLOW! Monster knocked out (+18 HP)!'
-          : `SHOVED ${res.hitCount > 1 ? 'MONSTERS' : 'STALKER'} BACK — STUNNED! [LMB] SLASH!`
+          ? 'FINISH BLOW! Zombie ragdolled (+18 HP)!'
+          : `RAGDOLL SHOVE! ${res.hitCount > 1 ? 'Zombies' : 'Zombie'} knocked off feet! [LMB] SLASH!`
       );
     } else {
       this.sound.playAxeChop(false);
@@ -628,13 +631,23 @@ export class CastawayGame {
       return;
     }
 
-    // 3. Hunting Bow (begin draw)
+    // 3. Hunting Bow (begin draw) or 26.5mm Flare Pistol (instant percussion shot!)
     if (w === 'bow') {
       if (this.inv.arrows <= 0) {
         this.hud.showToast('Out of Stone Arrows! Craft x6 Arrows in Pack [TAB].');
         return;
       }
       this.bowDrawing = true;
+      return;
+    }
+
+    if (w === 'flare_gun') {
+      if (this.attackCooldown > 0) return;
+      if (this.inv.flares <= 0) {
+        this.hud.showToast('Out of 26.5mm Flares! Craft x3 Flare Shells in Pack [TAB] or check Bunker (BNK).');
+        return;
+      }
+      this.fireFlarePistol();
       return;
     }
 
@@ -666,15 +679,27 @@ export class CastawayGame {
     if (combat.hitmarker) {
       this.hud.triggerHitmarker(combat.headshot);
       this.sound.playHitmarker(combat.headshot);
+      if (combat.gibEvents && combat.gibEvents.length > 0) {
+        this.islandRenderer.spawnZombieGibs(combat.gibEvents);
+      }
+      if (!combat.caughtFishBySpear && combat.huntedMeatCount === 0) {
+        this.sound.playZombieCrunchHit(Boolean(combat.dismembered));
+      }
       if (combat.caughtFishBySpear) {
         this.sound.playSplash();
         this.hud.showToast('Speared a Coastal Fish (+1 Raw Fish)! Cook it over a Campfire.');
       } else if (combat.huntedMeatCount > 0) {
         this.hud.showToast(`Harvested +${combat.huntedMeatCount} Raw Game Meat & Hide!`);
       } else if (combat.killedStalkerCount > 0) {
-        this.hud.showToast('STALKER SLAIN! (+18 HP Adrenaline Heal & +Mutant Bone)');
+        this.hud.showToast(
+          combat.dismembered
+            ? 'DISMEMBERED & SLAIN! (+18 HP Adrenaline Heal & +Bone)'
+            : 'ZOMBIE SLAIN! (+18 HP Adrenaline Heal & +Bone)'
+        );
+      } else if (combat.dismembered) {
+        this.hud.showToast('SEVERED ZOMBIE LIMB! Finish it off!');
       } else if (combat.counterStrike) {
-        this.hud.showToast('⚡ COUNTER-STRIKE! (1.5x Damage & Heavy Stagger!)');
+        this.hud.showToast('⚡ COUNTER-STRIKE RAGDOLL! (1.5x Damage & Knockdown!)');
       }
       return;
     }
@@ -698,6 +723,26 @@ export class CastawayGame {
     } else {
       this.sound.playAxeChop(false);
     }
+  }
+
+  private fireFlarePistol(): void {
+    this.inv.flares -= 1;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    spawnProjectile(
+      this.world,
+      'flare',
+      this.player.x + fwd.x * 0.58,
+      this.player.y - 0.06 + fwd.y * 0.58,
+      this.player.z + fwd.z * 0.58,
+      fwd.x,
+      fwd.y + 0.01,
+      fwd.z,
+      38,
+      95
+    );
+    this.viewmodels.triggerSwing('recoil');
+    this.sound.playFlareGunShot();
+    this.attackCooldown = 0.68;
   }
 
   private throwEquippedSpear(): void {
@@ -907,7 +952,8 @@ export class CastawayGame {
       (this.player.equippedWeapon === 'bow' &&
         (this.bowDrawing || this.mouseRightDown) &&
         this.inv.arrows > 0) ||
-      (this.player.equippedWeapon === 'spear' && this.mouseRightDown);
+      (this.player.equippedWeapon === 'spear' && this.mouseRightDown) ||
+      (this.player.equippedWeapon === 'flare_gun' && this.mouseRightDown);
 
     if (wantsAim) {
       if (this.player.equippedWeapon === 'bow') this.bowDrawing = true;
@@ -962,6 +1008,12 @@ export class CastawayGame {
     if (projEv.hitmarker) {
       this.hud.triggerHitmarker(projEv.headshot);
       this.sound.playHitmarker(projEv.headshot);
+      if (projEv.gibEvents && projEv.gibEvents.length > 0) {
+        this.islandRenderer.spawnZombieGibs(projEv.gibEvents);
+      }
+      if (!projEv.caughtFishBySpear && projEv.huntedMeatCount === 0) {
+        this.sound.playZombieCrunchHit(Boolean(projEv.dismembered));
+      }
       if (projEv.caughtFishBySpear) {
         if (this.spearAutoSwitchRestore && this.inv.unlockedWeapons.spear) {
           this.player.equippedWeapon = 'spear';
@@ -971,6 +1023,8 @@ export class CastawayGame {
         this.hud.showToast('Spear-fished Coastal Salmon (+1 Raw Fish)!');
       } else if (projEv.huntedMeatCount > 0) {
         this.hud.showToast(`Hunted game (+${projEv.huntedMeatCount} Raw Meat)!`);
+      } else if (projEv.killedStalkerCount > 0) {
+        this.hud.showToast('INCENDIARY / HEADSHOT KILL! (+18 HP & +Bone)');
       }
     }
 
@@ -997,7 +1051,10 @@ export class CastawayGame {
       this.hud.showToast('Stalker impaled on your Sharpened Log Stakes!');
     }
     if (stalkerEv.stalkerWindingUp) {
-      this.sound.playStalkerAlert(false);
+      this.sound.playZombieJawSnap();
+    }
+    if (stalkerEv.zombieGroan) {
+      this.sound.playZombieGroan(stalkerEv.zombieGroan.distance, stalkerEv.zombieGroan.snarl);
     }
     if (stalkerEv.blockedAttack) {
       this.sound.playSnapBuild();

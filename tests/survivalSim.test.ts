@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BUNKER_SITE,
   clampToPlayableWorld,
   CRASH_SITE,
   getBiome,
@@ -616,5 +617,66 @@ describe('Crafting, Fishing (Rod & Spear), Projectiles & Nocturnal Mutants', () 
     expect(player.vitals.health).toBe(55);
     expect(player.adrenalineCharges).toBe(2);
     expect(brute.behavior).toBe('flinching');
+  });
+
+  it('supports Bunker/Cockpit 26.5mm Flare Gun loot, incendiary splash, ground flare traps, dismemberment & ragdolls', () => {
+    const world = createIslandWorldState(409);
+    const player = createInitialPlayerState();
+    const inv = createInitialInventory();
+
+    // 1. Loot the Bunker Armory Crate at BUNKER_SITE -> unlocks flare_gun + 8 flares
+    const bunkerCrate = world.drops.find(
+      (d) =>
+        d.luggageContents?.unlockFlareGun &&
+        Math.hypot(d.x - BUNKER_SITE.x, d.z - BUNKER_SITE.z) < 4
+    )!;
+    expect(bunkerCrate).toBeDefined();
+    player.x = bunkerCrate.x;
+    player.z = bunkerCrate.z + 1.5;
+    player.yaw = 0;
+    expect(interactWithHovered(world, player, inv).ok).toBe(true);
+    expect(inv.unlockedWeapons.flare_gun).toBe(true);
+    expect(inv.flares).toBe(8);
+
+    // Craft +3 extra magnesium flare shells
+    inv.resin = 1;
+    inv.cloth = 2;
+    inv.stones = 2;
+    expect(craftRecipe(inv, player, 'flare_ammo').ok).toBe(true);
+    expect(inv.flares).toBe(11);
+
+    // 2. Fire 26.5mm Flare at two clustered zombies -> 1-shots primary, splashes fire to neighbor, dismembers & drops 18s ground flare!
+    const z1 = spawnStalkerNearPlayer(world, player, 'stalker', 'charging')!;
+    z1.x = 10;
+    z1.z = 90;
+    z1.y = getTerrainHeight(10, 90);
+    const z2 = spawnStalkerNearPlayer(world, player, 'pale_brute', 'circling')!;
+    z2.x = 11.8;
+    z2.z = 90.5;
+    z2.y = getTerrainHeight(11.8, 90.5);
+
+    spawnProjectile(world, 'flare', 10, z1.y + 1.1, 92, 0, 0, -1, 38, 95);
+    const flareEv = stepProjectiles(world, inv, 0.08, player);
+    expect(flareEv.killedStalkerCount).toBeGreaterThanOrEqual(1);
+    expect(flareEv.dismembered).toBe(true);
+    expect((flareEv.gibEvents ?? []).length).toBeGreaterThanOrEqual(1);
+    expect(z1.behavior).toBe('dead');
+    expect((z1.ragdollTimer ?? 0)).toBeGreaterThan(0);
+    expect(z2.burnTimer).toBeGreaterThan(0);
+    expect(world.groundFlares.length).toBe(1);
+
+    // 3. Step ragdoll slope tumble, zombie groans & ground flare ignition
+    const walker = spawnStalkerNearPlayer(world, player, 'stalker', 'charging')!;
+    walker.x = world.groundFlares[0].x + 0.5;
+    walker.z = world.groundFlares[0].z + 0.5;
+    walker.y = getTerrainHeight(walker.x, walker.z);
+    player.x = walker.x;
+    player.z = walker.z + 8;
+    player.y = getTerrainHeight(player.x, player.z);
+    world.zombieGroanCooldown = 0.01;
+
+    const dirEv = stepStalkersAndDirector(world, player, 'night', 22.5, 0.2, inv);
+    expect(walker.burnTimer).toBeGreaterThan(0);
+    expect(dirEv.zombieGroan).toBeDefined();
   });
 });
